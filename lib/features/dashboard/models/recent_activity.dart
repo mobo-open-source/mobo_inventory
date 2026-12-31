@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
+import '../../../core/theme/app_theme.dart';
 
-/// Model representing a recent stock-related activity (picking).
+/// A recently changed transfer.
 class RecentActivity {
   final int id;
   final String name;
@@ -19,6 +20,8 @@ class RecentActivity {
     required this.date,
   });
 
+  /// Reads a `stock.picking` row, dated by its schedule or else its last
+  /// change.
   factory RecentActivity.fromPicking(Map<String, dynamic> data) {
     return RecentActivity(
       id: data['id'] as int,
@@ -33,6 +36,7 @@ class RecentActivity {
     );
   }
 
+  /// Parses an Odoo datetime string; null when empty or invalid.
   static DateTime? _parseDate(dynamic v) {
     if (v == null) return null;
     try {
@@ -43,6 +47,7 @@ class RecentActivity {
     return null;
   }
 
+  /// The icon for the transfer's direction.
   IconData iconForType() {
     switch (type) {
       case 'incoming':
@@ -57,19 +62,6 @@ class RecentActivity {
   }
 
   Color colorForState(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    switch (state) {
-      case 'assigned':
-        return scheme.primary;
-      case 'done':
-        return Colors.green;
-      case 'cancel':
-        return Colors.red;
-      case 'waiting':
-      case 'confirmed':
-        return Colors.orange;
-      default:
-        return Theme.of(context).textTheme.bodyMedium?.color ?? Colors.grey;
-    }
+    return StatusColors.forState(state);
   }
 }

@@ -1,4 +1,6 @@
-/// Model representing a scheduled Odoo activity for the current user.
+import '../../../core/utils/odoo_value.dart';
+
+/// An Odoo activity (`mail.activity`) assigned to the current user.
 class TodayActivity {
   final int id;
   final String resModel;
@@ -16,6 +18,7 @@ class TodayActivity {
     this.deadline,
   });
 
+  /// Reads a `mail.activity` row.
   factory TodayActivity.fromMap(Map<String, dynamic> data) {
     DateTime? parseDate(dynamic v) {
       if (v == null) return null;
@@ -27,12 +30,13 @@ class TodayActivity {
       id: data['id'] as int,
       resModel: (data['res_model'] ?? '').toString(),
       resId: (data['res_id'] ?? 0) as int,
-      summary: (data['summary'] ?? '').toString(),
-      note: (data['note'] ?? '').toString(),
+      summary: odooString(data['summary']),
+      note: odooString(data['note']),
       deadline: parseDate(data['date_deadline']),
     );
   }
 
+  /// The activity's summary, or its model name when it has none.
   String displayTitle() {
     if (summary != null && summary!.trim().isNotEmpty) return summary!;
     return resModel;

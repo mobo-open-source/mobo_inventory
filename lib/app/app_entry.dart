@@ -5,14 +5,19 @@ import 'package:provider/provider.dart';
 import '../shared/widgets/loaders/loading_indicator.dart';
 import '../features/login/pages/server_setup_screen.dart';
 import '../features/login/pages/app_lock_screen.dart';
+import '../features/login/pages/login_layout.dart' show DatabaseExpiry;
 import '../core/services/session_service.dart';
 import '../core/services/odoo_session_manager.dart';
 import '../core/services/biometric_context_service.dart';
 import '../core/services/connectivity_service.dart';
-import '../features/inventory/pages/missing_inventory_screen.dart';
+import '../core/services/inventory_access_service.dart';
+import '../core/utils/module_missing_dialog.dart';
 import '../core/routing/app_routes.dart';
 
+/// Decides where a launch lands: login, Get Started, the app lock or the
+/// Dashboard.
 class AppEntry extends StatefulWidget {
+  /// True when the app lock has just been passed, so it is not asked for again.
   final bool skipBiometric;
 
   const AppEntry({super.key, this.skipBiometric = false});
@@ -21,8 +26,10 @@ class AppEntry extends StatefulWidget {
   State<AppEntry> createState() => _AppEntryState();
 }
 
+/// Runs the launch checks once the session service is ready.
 class _AppEntryState extends State<AppEntry> {
   Future<Map<String, dynamic>>? _postLoginFuture;
+  bool _moduleDialogShown = false;
 
   @override
   void initState() {
@@ -35,37 +42,52 @@ class _AppEntryState extends State<AppEntry> {
     });
   }
 
+  /// Validates the stored session and reads the launch flags.
+  ///
+  /// Signs the account out when its database has expired, the Inventory module
+  /// is missing or the user is a portal user. Every check fails open on RPC
+  /// errors, so being offline never signs anyone out.
   Future<Map<String, dynamic>> _checkInitialStatus() async {
     final prefs = await SharedPreferences.getInstance();
     final hasSeenGetStarted = prefs.getBool('hasSeenGetStarted') ?? false;
     final biometricEnabled = prefs.getBool('biometric_enabled') ?? false;
 
     bool sessionValid = await OdooSessionManager.isSessionValid();
+    bool moduleMissingOnResume = false;
 
-    bool inventoryInstalled = prefs.getBool('inventory_installed') ?? false;
+    if (sessionValid && await DatabaseExpiry.isCurrentSessionExpired()) {
+      await OdooSessionManager.logout();
+      sessionValid = false;
+      InventoryAccessService.setPendingSignOutMessage(DatabaseExpiry.message);
+    }
+
+    // The expiry check is the first request of the launch. If the server had
+    // ended the session, that request has already signed the account out.
+    if (sessionValid && !await OdooSessionManager.isSessionValid()) {
+      sessionValid = false;
+    }
 
     if (sessionValid) {
-      try {
-        final count = await OdooSessionManager.safeCallKwWithoutCompany({
-          'model': 'ir.module.module',
-          'method': 'search_count',
-          'args': [
-            [
-              ['name', '=', 'stock'],
-              ['state', '=', 'installed'],
-            ],
-          ],
-          'kwargs': {},
-        });
-        final isInstalled = (count is int) ? count > 0 : (count as num) > 0;
+      // Checked on every launch: Inventory may have been uninstalled, or the
+      // user turned into a portal user, since the last sign-in.
+      final accessService = InventoryAccessService();
+      final inventoryInstalled = await accessService
+          .isInventoryModuleInstalled();
+      final isPortalUser = inventoryInstalled
+          ? await accessService.isPortalUser()
+          : false;
 
-        if (isInstalled != inventoryInstalled) {
-          inventoryInstalled = isInstalled;
-          await prefs.setBool('inventory_installed', isInstalled);
-        }
-      } catch (e) {
+      if (!inventoryInstalled || isPortalUser) {
+        // Signed out here rather than by the dialog's button, or every later
+        // launch would fail the same way. The saved account list is kept.
+        await OdooSessionManager.logout();
+        sessionValid = false;
         if (!inventoryInstalled) {
-          inventoryInstalled = true;
+          moduleMissingOnResume = true;
+        } else {
+          InventoryAccessService.setPendingSignOutMessage(
+            InventoryAccessService.portalUserMessage,
+          );
         }
       }
     }
@@ -73,8 +95,8 @@ class _AppEntryState extends State<AppEntry> {
     return {
       'sessionValid': sessionValid,
       'biometricEnabled': biometricEnabled,
-      'inventoryInstalled': inventoryInstalled,
       'hasSeenGetStarted': hasSeenGetStarted,
+      'moduleMissingOnResume': moduleMissingOnResume,
     };
   }
 
@@ -102,8 +124,20 @@ class _AppEntryState extends State<AppEntry> {
         final hasSeenGetStarted = snapshot.data!['hasSeenGetStarted'] as bool;
         final sessionValid = snapshot.data!['sessionValid'] as bool;
         final biometricEnabled = snapshot.data!['biometricEnabled'] as bool;
-        final inventoryInstalled =
-            snapshot.data!['inventoryInstalled'] as bool? ?? false;
+        final moduleMissingOnResume =
+            snapshot.data!['moduleMissingOnResume'] as bool? ?? false;
+
+        // The account is already signed out; the dialog only says why. Checked
+        // before the no-session branch, which shows the login screen silently.
+        if (moduleMissingOnResume) {
+          if (!_moduleDialogShown) {
+            _moduleDialogShown = true;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) showModuleMissingDialog(context, actionLabel: 'OK');
+            });
+          }
+          return const PopScope(canPop: false, child: ServerSetupScreen());
+        }
 
         if (!hasSeenGetStarted) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -136,19 +170,6 @@ class _AppEntryState extends State<AppEntry> {
             ),
           );
         } else {
-          if (!inventoryInstalled) {
-            return PopScope(
-              canPop: false,
-              child: MissingInventoryScreen(
-                onRetry: () {
-                  setState(() {
-                    _postLoginFuture = null;
-                  });
-                },
-              ),
-            );
-          }
-
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (context.mounted) {
               context.goNamed(AppRoutes.dashboard);

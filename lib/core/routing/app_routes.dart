@@ -1,4 +1,4 @@
-/// Static class containing all route names used in the application.
+/// Names of the app's routes. Each one is also the route's path.
 class AppRoutes {
   AppRoutes._();
 
@@ -63,6 +63,10 @@ class AppRoutes {
   static const String deliveryList = '/delivery_list';
 
   static const String receiptList = '/receipt_list';
+
+  static const String internalTransferList = '/internal_transfer_list';
+
+  static const String posOrderList = '/pos_order_list';
 
   static const String missingInventory = '/missing_inventory';
 

@@ -14,21 +14,27 @@ class TestNavigatorObserver extends NavigatorObserver {
 }
 
 void main() {
-  testWidgets('dynamicRoute pushes and shows screen on Android', (tester) async {
+  testWidgets('dynamicRoute pushes and shows screen on Android', (
+    tester,
+  ) async {
     final observer = TestNavigatorObserver();
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
 
-    await tester.pumpWidget(MaterialApp(
-      home: Builder(
-        builder: (context) => ElevatedButton(
-          onPressed: () {
-            Navigator.of(context).push(dynamicRoute(context, const _DummyScreen()));
-          },
-          child: const Text('Go'),
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => ElevatedButton(
+            onPressed: () {
+              Navigator.of(
+                context,
+              ).push(dynamicRoute(context, const _DummyScreen()));
+            },
+            child: const Text('Go'),
+          ),
         ),
+        navigatorObservers: [observer],
       ),
-      navigatorObservers: [observer],
-    ));
+    );
 
     await tester.tap(find.text('Go'));
     await tester.pumpAndSettle();
@@ -43,17 +49,21 @@ void main() {
     final observer = TestNavigatorObserver();
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
 
-    await tester.pumpWidget(MaterialApp(
-      home: Builder(
-        builder: (context) => ElevatedButton(
-          onPressed: () {
-            Navigator.of(context).push(dynamicRoute(context, const _DummyScreen()));
-          },
-          child: const Text('Go'),
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => ElevatedButton(
+            onPressed: () {
+              Navigator.of(
+                context,
+              ).push(dynamicRoute(context, const _DummyScreen()));
+            },
+            child: const Text('Go'),
+          ),
         ),
+        navigatorObservers: [observer],
       ),
-      navigatorObservers: [observer],
-    ));
+    );
 
     await tester.tap(find.text('Go'));
     await tester.pumpAndSettle();

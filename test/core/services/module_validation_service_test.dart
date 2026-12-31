@@ -44,6 +44,11 @@ void main() {
       expiresAt: DateTime.now().add(const Duration(hours: 1)),
     );
 
+    // The manager only reuses a client that belongs to the current session
+    // (same user, same server); any other client is replaced by a real one.
+    when(() => mockClient.sessionId).thenReturn(odooSession);
+    when(() => mockClient.baseURL).thenReturn('https://test.odoo.com');
+
     // Inject into OdooSessionManager
     OdooSessionManager.setClientForTesting(mockClient);
     OdooSessionManager.setSessionForTesting(dummySession);

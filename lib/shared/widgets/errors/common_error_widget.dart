@@ -1,7 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:lottie/lottie.dart';
+import '../../../core/theme/app_theme.dart';
 import '../empty_state.dart';
 
+/// Full-page error message with an animation and optional action buttons.
+///
+/// The named factories fill in the title and text for common cases. To show a
+/// caught error, use `UniversalErrorWidget` instead.
+///
+/// [ErrorType.noData] is drawn as an [EmptyState] without buttons. For the
+/// other types, [onRetry] and [onContactSupport] each show a button when set.
+/// The animation is loaded from the internet, with an icon as the fallback.
 class CommonErrorWidget extends StatelessWidget {
   final String title;
   final String message;
@@ -18,6 +27,7 @@ class CommonErrorWidget extends StatelessWidget {
     this.errorType = ErrorType.general,
   });
 
+  /// For a feature whose Odoo module is missing on the server.
   factory CommonErrorWidget.moduleNotInstalled({
     required String moduleName,
     String? customMessage,
@@ -36,6 +46,7 @@ class CommonErrorWidget extends StatelessWidget {
     );
   }
 
+  /// For a request that could not reach the server.
   factory CommonErrorWidget.networkError({
     String? customMessage,
     VoidCallback? onRetry,
@@ -50,6 +61,7 @@ class CommonErrorWidget extends StatelessWidget {
     );
   }
 
+  /// For a request the server answered with an error.
   factory CommonErrorWidget.serverError({
     String? customMessage,
     VoidCallback? onRetry,
@@ -64,6 +76,7 @@ class CommonErrorWidget extends StatelessWidget {
     );
   }
 
+  /// For a page that has nothing to show.
   factory CommonErrorWidget.noData({
     String? customMessage,
     VoidCallback? onRetry,
@@ -82,9 +95,7 @@ class CommonErrorWidget extends StatelessWidget {
       return EmptyState(
         title: title,
         subtitle: message,
-        lottieAsset:
-            _getAnimationUrl(),
-
+        lottieAsset: _getAnimationUrl(),
       );
     }
 
@@ -97,7 +108,6 @@ class CommonErrorWidget extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-
             SizedBox(width: 200, height: 200, child: _buildAnimation()),
             const SizedBox(height: 24),
 
@@ -114,12 +124,19 @@ class CommonErrorWidget extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: config.backgroundColor.withOpacity(0.1),
+                color: theme.colorScheme.surface,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
-                  color: config.borderColor.withOpacity(0.3),
+                  color: config.borderColor.withValues(alpha: 0.2),
                   width: 1,
                 ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.05),
+                    blurRadius: 10,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
               ),
               child: Column(
                 children: [
@@ -136,7 +153,7 @@ class CommonErrorWidget extends StatelessWidget {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: Colors.blue.withOpacity(0.1),
+                        color: StatusColors.blue.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Row(
@@ -144,14 +161,14 @@ class CommonErrorWidget extends StatelessWidget {
                           Icon(
                             Icons.info_outline,
                             size: 20,
-                            color: Colors.blue.shade700,
+                            color: StatusColors.blue,
                           ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Text(
                               config.infoText,
                               style: theme.textTheme.bodySmall?.copyWith(
-                                color: Colors.blue.shade700,
+                                color: StatusColors.blue,
                                 height: 1.4,
                               ),
                             ),
@@ -180,7 +197,10 @@ class CommonErrorWidget extends StatelessWidget {
                         horizontal: 24,
                         vertical: 14,
                       ),
-                      side: BorderSide(color: config.primaryColor),
+                      side: BorderSide(
+                        color: theme.colorScheme.primary,
+                        width: 1.5,
+                      ),
                     ),
                   ),
                 if (onContactSupport != null)
@@ -206,7 +226,6 @@ class CommonErrorWidget extends StatelessWidget {
   }
 
   Widget _buildAnimation() {
-
     final animationUrl = _getAnimationUrl();
 
     return Lottie.network(
@@ -214,9 +233,22 @@ class CommonErrorWidget extends StatelessWidget {
       fit: BoxFit.contain,
       repeat: true,
       errorBuilder: (context, error, stackTrace) {
-
         final config = _getErrorConfig();
-        return Icon(config.fallbackIcon, size: 100, color: config.primaryColor);
+        return Center(
+          child: Container(
+            width: 120,
+            height: 120,
+            decoration: BoxDecoration(
+              color: config.backgroundColor.withValues(alpha: 0.1),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              config.fallbackIcon,
+              size: 60,
+              color: config.primaryColor,
+            ),
+          ),
+        );
       },
     );
   }
@@ -232,18 +264,18 @@ class CommonErrorWidget extends StatelessWidget {
       case ErrorType.noData:
         return 'https://lottie.host/2c2c2c2c-2c2c-2c2c-2c2c-2c2c2c2c2c2c/2c2c2c2c2c.json';
       case ErrorType.general:
-      default:
         return 'https://lottie.host/1a1a1a1a-1a1a-1a1a-1a1a-1a1a1a1a1a1a/1a1a1a1a1a.json';
     }
   }
 
+  /// The colours, fallback icon and info box of [errorType].
   _ErrorConfig _getErrorConfig() {
     switch (errorType) {
       case ErrorType.moduleNotInstalled:
         return _ErrorConfig(
-          primaryColor: Colors.orange.shade700,
-          backgroundColor: Colors.orange,
-          borderColor: Colors.orange,
+          primaryColor: StatusColors.orange,
+          backgroundColor: StatusColors.orange,
+          borderColor: StatusColors.orange,
           fallbackIcon: Icons.extension_off_rounded,
           showInfoBox: true,
           infoText:
@@ -251,18 +283,18 @@ class CommonErrorWidget extends StatelessWidget {
         );
       case ErrorType.network:
         return _ErrorConfig(
-          primaryColor: Colors.blue.shade700,
-          backgroundColor: Colors.blue,
-          borderColor: Colors.blue,
+          primaryColor: StatusColors.blue,
+          backgroundColor: StatusColors.blue,
+          borderColor: StatusColors.blue,
           fallbackIcon: Icons.wifi_off_rounded,
           showInfoBox: false,
           infoText: '',
         );
       case ErrorType.server:
         return _ErrorConfig(
-          primaryColor: Colors.red.shade700,
-          backgroundColor: Colors.red,
-          borderColor: Colors.red,
+          primaryColor: StatusColors.red,
+          backgroundColor: StatusColors.red,
+          borderColor: StatusColors.red,
           fallbackIcon: Icons.cloud_off_rounded,
           showInfoBox: false,
           infoText: '',
@@ -277,11 +309,10 @@ class CommonErrorWidget extends StatelessWidget {
           infoText: '',
         );
       case ErrorType.general:
-      default:
         return _ErrorConfig(
-          primaryColor: Colors.red.shade700,
-          backgroundColor: Colors.red,
-          borderColor: Colors.red,
+          primaryColor: StatusColors.red,
+          backgroundColor: StatusColors.red,
+          borderColor: StatusColors.red,
           fallbackIcon: Icons.error_outline_rounded,
           showInfoBox: false,
           infoText: '',
@@ -290,8 +321,13 @@ class CommonErrorWidget extends StatelessWidget {
   }
 }
 
+/// The cases a [CommonErrorWidget] can show.
+///
+/// `error_manager.dart` has its own `ErrorType`, so a file that needs both must
+/// import one of them with a prefix.
 enum ErrorType { moduleNotInstalled, network, server, noData, general }
 
+/// How a [CommonErrorWidget] looks for one [ErrorType].
 class _ErrorConfig {
   final Color primaryColor;
   final Color backgroundColor;

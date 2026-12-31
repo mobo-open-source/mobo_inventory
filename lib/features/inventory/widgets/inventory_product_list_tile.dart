@@ -2,7 +2,9 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
 
-/// A list tile representing a single product in the inventory product list.
+import '../../../core/theme/app_theme.dart';
+
+/// A product in the list view: image, name, cost, value and quantities.
 class InventoryProductListTile extends StatelessWidget {
   final String id;
   final String name;
@@ -56,29 +58,9 @@ class InventoryProductListTile extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         child: Container(
           margin: const EdgeInsets.only(bottom: 12),
-          decoration: BoxDecoration(
-            color: isDark ? Colors.grey[850] : Colors.white,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: isDark ? Colors.grey[850]! : Colors.grey[200]!,
-              width: 0.5,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: const Color(0xFF000000).withOpacity(0.05),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-                spreadRadius: 2,
-              ),
-            ],
-          ),
+          decoration: AppTheme.cardDecoration(isDark),
           child: Padding(
-            padding: const EdgeInsets.only(
-              left: 16,
-              right: 12,
-              top: 12,
-              bottom: 12,
-            ),
+            padding: const EdgeInsets.all(14),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -93,7 +75,7 @@ class InventoryProductListTile extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w600,
-                          color: isDark ? Colors.white : theme.primaryColor,
+                          color: theme.primaryColor,
                           letterSpacing: -0.1,
                         ),
                         maxLines: 2,
@@ -156,12 +138,14 @@ class InventoryProductListTile extends StatelessWidget {
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: buildTrailingActions(context),
-                ),
+                if (_hasActions) ...[
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: buildTrailingActions(context),
+                  ),
+                ],
               ],
             ),
           ),
@@ -217,8 +201,8 @@ class InventoryProductListTile extends StatelessWidget {
         boxShadow: [
           BoxShadow(
             color: isDark
-                ? Colors.black.withOpacity(0.2)
-                : Colors.black.withOpacity(0.1),
+                ? Colors.black.withValues(alpha: 0.2)
+                : Colors.black.withValues(alpha: 0.1),
             blurRadius: 6,
             offset: const Offset(0, 1),
           ),
@@ -238,6 +222,9 @@ class InventoryProductListTile extends StatelessWidget {
     );
   }
 
+  /// Whether [bytes] start like a PNG, JPEG, GIF or WebP image.
+  ///
+  /// Anything else, such as an SVG, can't be drawn by [Image.memory].
   bool _isRenderableRaster(Uint8List? bytes) {
     if (bytes == null || bytes.length < 4) return false;
 
@@ -282,30 +269,35 @@ class InventoryProductListTile extends StatelessWidget {
     );
   }
 
-  String _getDisplaySku() {
-    if (defaultCode != null &&
-        defaultCode!.trim().isNotEmpty &&
-        defaultCode!.toLowerCase() != 'false' &&
-        defaultCode!.toLowerCase() != 'null') {
-      return defaultCode!;
-    }
-    return '—';
-  }
+  /// Whether there is stock to locate.
+  bool get _canLocate => qtyOnHand != 0 && onLocate != null;
 
+  /// Whether the row has any action to offer.
+  bool get _hasActions => _canLocate || onEdit != null;
+
+  /// The menu of Locate and Edit, or a lone Edit button.
   Widget buildTrailingActions(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final leftBgColor = (isDark
-        ? colorScheme.primary.withOpacity(0.22)
-        : colorScheme.primary.withOpacity(0.16));
     final showLocate = qtyOnHand != 0;
+
+    if (!_canLocate && onEdit != null) {
+      return IconButton(
+        tooltip: 'Edit',
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints(),
+        onPressed: onEdit,
+        icon: Icon(
+          HugeIcons.strokeRoundedPencilEdit02,
+          size: 20,
+          color: isDark ? Colors.grey[400] : Colors.grey[600],
+        ),
+      );
+    }
 
     return SizedBox(
       height: 30,
       child: PopupMenuButton<String>(
         tooltip: 'Actions',
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        color: isDark ? Colors.grey[900] : Colors.white,
+        position: PopupMenuPosition.under,
         icon: Icon(
           Icons.more_vert,
           size: 20,
@@ -319,23 +311,13 @@ class InventoryProductListTile extends StatelessWidget {
           }
         },
         itemBuilder: (ctx) {
-          final iconColor = isDark ? Colors.white : Colors.black;
+          final itemTextColor = isDark ? Colors.white : Colors.black87;
           final List<PopupMenuEntry<String>> items = [];
           if (showLocate && onLocate != null) {
             items.add(
               PopupMenuItem<String>(
                 value: 'locate',
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.location_on_outlined,
-                      size: 18,
-                      color: iconColor,
-                    ),
-                    const SizedBox(width: 8),
-                    const Text('Locate'),
-                  ],
-                ),
+                child: Text('Locate', style: TextStyle(color: itemTextColor)),
               ),
             );
           }
@@ -343,26 +325,7 @@ class InventoryProductListTile extends StatelessWidget {
             items.add(
               PopupMenuItem<String>(
                 value: 'edit',
-                child: Row(
-                  children: [
-                    Icon(
-                      HugeIcons.strokeRoundedPencilEdit02,
-                      size: 18,
-                      color: iconColor,
-                    ),
-                    const SizedBox(width: 8),
-                    const Text('Edit'),
-                  ],
-                ),
-              ),
-            );
-          }
-          if (items.isEmpty) {
-            items.add(
-              const PopupMenuItem<String>(
-                value: 'none',
-                enabled: false,
-                child: Text('No actions'),
+                child: Text('Edit', style: TextStyle(color: itemTextColor)),
               ),
             );
           }

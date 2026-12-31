@@ -86,6 +86,61 @@ void main() {
       expect(provider.database, 'db1');
     });
 
+    group('when the server hides its database list', () {
+      LoginProvider build({required String? detected}) => LoginProvider(
+        clientFactory: (_) => mockOdooClient,
+        databaseService: mockDatabaseService,
+        findDefaultDatabase: (_) async => detected,
+      )..urlController.text = 'test.com';
+
+      test('uses the detected default database', () async {
+        when(
+          () => mockDatabaseService.fetchDatabaseList(any()),
+        ).thenThrow(const DatabaseListAccessDenied());
+        final provider = build(detected: 'prod');
+
+        await provider.fetchDatabaseList();
+
+        expect(provider.dropdownItems, ['prod']);
+        expect(provider.database, 'prod');
+        expect(provider.urlCheck, isTrue);
+        expect(provider.databaseSettled, isTrue);
+        expect(provider.dbInfoMessage, isNull);
+      });
+
+      test('says the database manager is disabled', () async {
+        when(
+          () => mockDatabaseService.fetchDatabaseList(any()),
+        ).thenThrow(const DatabaseListAccessDenied());
+        final provider = build(detected: null);
+
+        await provider.fetchDatabaseList();
+
+        expect(provider.urlCheck, isFalse);
+        expect(provider.dropdownItems, isEmpty);
+        expect(
+          provider.errorMessage,
+          'The database manager has been disabled by the administrator',
+        );
+        expect(provider.dbInfoMessage, isNull);
+      });
+
+      test('an empty list with nothing detected explains why', () async {
+        when(
+          () => mockDatabaseService.fetchDatabaseList(any()),
+        ).thenAnswer((_) async => []);
+        final provider = build(detected: null);
+
+        await provider.fetchDatabaseList();
+
+        expect(provider.urlCheck, isFalse);
+        expect(
+          provider.errorMessage,
+          'This server does not expose the database list and no default database could be detected.',
+        );
+      });
+    });
+
     test('login success', () async {
       final mockSession = MockOdooSession();
       when(() => mockSession.id).thenReturn('session_id');
@@ -120,10 +175,10 @@ void main() {
 
       when(
         () => mockConnectivity.ensureInternetOrThrow(),
-      ).thenAnswer((_) async => null);
+      ).thenAnswer((_) async {});
       when(
         () => mockConnectivity.ensureServerReachable(any()),
-      ).thenAnswer((_) async => null);
+      ).thenAnswer((_) async {});
       when(
         () => mockSecureStorage.storePassword(any(), any()),
       ).thenAnswer((_) async {});
@@ -163,10 +218,10 @@ void main() {
 
       when(
         () => mockConnectivity.ensureInternetOrThrow(),
-      ).thenAnswer((_) async => null);
+      ).thenAnswer((_) async {});
       when(
         () => mockConnectivity.ensureServerReachable(any()),
-      ).thenAnswer((_) async => null);
+      ).thenAnswer((_) async {});
 
       final provider = LoginProvider();
 

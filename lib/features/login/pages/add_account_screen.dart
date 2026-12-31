@@ -8,10 +8,12 @@ import '../../../shared/widgets/loaders/loading_widget.dart';
 import '../../../core/services/odoo_session_manager.dart';
 import '../../../core/services/session_service.dart';
 import '../../../shared/widgets/snackbars/custom_snackbar.dart';
+import '../../../core/exceptions/odoo_error_mapper.dart';
 import 'login_layout.dart'
     show LoginLayout, LoginTextField, LoginButton, LoginErrorDisplay;
 
-/// Screen for adding a secondary Odoo account to the current server.
+/// Screen for adding another account on the active account's server and
+/// database.
 class AddAccountScreen extends StatefulWidget {
   const AddAccountScreen({super.key});
 
@@ -19,6 +21,7 @@ class AddAccountScreen extends StatefulWidget {
   State<AddAccountScreen> createState() => _AddAccountScreenState();
 }
 
+/// Collects the credentials and switches to the added account.
 class _AddAccountScreenState extends State<AddAccountScreen> {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
@@ -49,6 +52,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     });
   }
 
+  /// Takes the server and database from the active account.
   void _loadCurrentSessionInfo() {
     final sessionService = SessionService.instance;
     final currentSession = sessionService.currentSession;
@@ -70,6 +74,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     super.dispose();
   }
 
+  /// Signs the typed account in, saves it and makes it the active one.
   Future<void> _addAccount() async {
     if (_serverUrl == null || _database == null) {
       setState(() {
@@ -120,7 +125,8 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
       });
     } catch (e) {
       setState(() {
-        _errorMessage = 'Failed to add account: ${e.toString()}';
+        _errorMessage =
+            'Failed to add account: ${OdooErrorMapper.toUserMessage(e)}';
         _isLoading = false;
       });
     }
@@ -252,14 +258,14 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                   Text(
                     'Adding Account',
                     style: GoogleFonts.manrope(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
                     ),
                   ),
                   const SizedBox(width: 12),
                   const LoadingWidget(
                     color: Colors.white,
-                    size: 28,
+                    size: 24,
                     variant: LoadingVariant.staggeredDots,
                   ),
                 ],

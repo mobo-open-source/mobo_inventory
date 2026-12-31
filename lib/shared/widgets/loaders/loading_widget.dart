@@ -1,7 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
+import '../../../core/theme/app_theme.dart';
 
-/// A highly configurable loading widget that can be used as a standalone spinner or a full-screen overlay.
+/// Loading animation, shown in place or as an overlay that blocks the screen.
+///
+/// With [overlay] it dims everything behind it and shows the animation and
+/// [message] in a card; put it in a [Stack] above the content to block.
+/// [barrierDismissible] then lets a tap on the dimmed area pop the current
+/// route. [reduceMotion] shows a still hourglass icon instead of the animation.
 class LoadingWidget extends StatelessWidget {
   const LoadingWidget({
     super.key,
@@ -45,16 +51,17 @@ class LoadingWidget extends StatelessWidget {
           label: 'Loading overlay',
           child: ModalBarrier(
             dismissible: barrierDismissible,
-            color: Colors.black.withOpacity(0.2),
+            color: Colors.black.withValues(alpha: 0.2),
           ),
         ),
 
         Center(
           child: Card(
-            color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-            elevation: 8,
+            color: isDark ? AppTheme.darkSurface : Colors.white,
+            elevation: 0,
+            shadowColor: Colors.transparent,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(16),
             ),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 22),
@@ -84,6 +91,7 @@ class LoadingWidget extends StatelessWidget {
     );
   }
 
+  /// The in-place form: the animation with the message under it.
   Widget _buildLoader(Color resolvedColor, bool isDark) {
     return Center(
       child: Column(
@@ -106,6 +114,8 @@ class LoadingWidget extends StatelessWidget {
     );
   }
 
+  /// The animation of the chosen [variant], or a still icon with
+  /// [reduceMotion].
   Widget _buildAnimated(Color resolvedColor, bool isDark) {
     if (reduceMotion) {
       return Icon(
@@ -130,5 +140,5 @@ class LoadingWidget extends StatelessWidget {
   }
 }
 
-/// Defines the visual variant of the loading animation.
+/// The animation a [LoadingWidget] plays.
 enum LoadingVariant { staggeredDots, fourRotatingDots }

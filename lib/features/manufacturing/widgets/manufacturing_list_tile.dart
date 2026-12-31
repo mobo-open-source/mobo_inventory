@@ -1,31 +1,23 @@
 import 'package:flutter/material.dart';
+import '../../../core/odoo/odoo_datetime.dart';
+import '../../../core/utils/decimal_input.dart';
+import '../../../core/theme/app_theme.dart';
 import '../models/manufacturing_transfer_model.dart';
 
+/// List tile for one manufacturing order.
 class ManufacturingListTile extends StatelessWidget {
   final ManufacturingTransfer item;
   final bool isDark;
   final VoidCallback? onTap;
 
-  const ManufacturingListTile({super.key, required this.item, required this.isDark, this.onTap});
+  const ManufacturingListTile({
+    super.key,
+    required this.item,
+    required this.isDark,
+    this.onTap,
+  });
 
-  Color _stateColor(String state) {
-    switch (state) {
-      case 'draft':
-        return Colors.orange;
-      case 'confirmed':
-      case 'planned':
-        return Colors.blue;
-      case 'progress':
-        return Colors.teal;
-      case 'to_close':
-      case 'done':
-        return Colors.green;
-      case 'cancel':
-        return Colors.red;
-      default:
-        return Colors.grey;
-    }
-  }
+  Color _stateColor(String state) => StatusColors.forState(state);
 
   String _stateLabel(String state) {
     switch (state) {
@@ -58,21 +50,8 @@ class ManufacturingListTile extends StatelessWidget {
       borderRadius: BorderRadius.circular(12),
       child: Container(
         margin: const EdgeInsets.only(bottom: 12),
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: isDark ? Colors.grey[850] : Colors.white,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: isDark ? Colors.grey[800]! : Colors.grey[200]!),
-          boxShadow: [
-            if (!isDark)
-              BoxShadow(
-                color: const Color(0xFF000000).withOpacity(0.06),
-                offset: const Offset(0, 6),
-                blurRadius: 16,
-                spreadRadius: 2,
-              ),
-          ],
-        ),
+        padding: const EdgeInsets.all(14),
+        decoration: AppTheme.cardDecoration(isDark),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -85,22 +64,16 @@ class ManufacturingListTile extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w600,
-                      color: isDark ? Colors.white : theme.primaryColor,
+                      color: theme.primaryColor,
                       letterSpacing: -0.1,
                     ),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: color.withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    _stateLabel(item.state),
-                    style: TextStyle(color: color, fontWeight: FontWeight.w700, fontSize: 12),
-                  ),
+                StatusColors.buildStatusBadge(
+                  _stateLabel(item.state),
+                  color,
+                  isDark: isDark,
                 ),
               ],
             ),
@@ -108,7 +81,10 @@ class ManufacturingListTile extends StatelessWidget {
             if ((item.productName ?? '').isNotEmpty)
               Text(
                 'Product: ${item.productName}',
-                style: TextStyle(fontSize: 13, color: isDark ? Colors.grey[400] : Colors.grey[600]),
+                style: TextStyle(
+                  fontSize: 13,
+                  color: isDark ? Colors.grey[400] : Colors.grey[600],
+                ),
               ),
             const SizedBox(height: 4),
             Row(
@@ -116,16 +92,22 @@ class ManufacturingListTile extends StatelessWidget {
                 if (item.productQty != null)
                   Expanded(
                     child: Text(
-                      'Qty: ${item.productQty!.toStringAsFixed(0)} ${item.uomName ?? ''}',
-                      style: TextStyle(fontSize: 13, color: isDark ? Colors.grey[400] : Colors.grey[600]),
+                      'Qty: ${formatDecimalInput(item.productQty!, maxDecimals: 3)} ${item.uomName ?? ''}',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: isDark ? Colors.grey[400] : Colors.grey[600],
+                      ),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 if ((item.scheduledDate ?? '').isNotEmpty)
                   Expanded(
                     child: Text(
-                      'Planned: ${item.scheduledDate}',
-                      style: TextStyle(fontSize: 13, color: isDark ? Colors.grey[400] : Colors.grey[600]),
+                      'Planned: ${displayOdooDateTime(item.scheduledDate) ?? item.scheduledDate}',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: isDark ? Colors.grey[400] : Colors.grey[600],
+                      ),
                       textAlign: TextAlign.right,
                       overflow: TextOverflow.ellipsis,
                     ),

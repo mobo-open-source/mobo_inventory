@@ -5,43 +5,111 @@ import 'package:flutter/material.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/services/odoo_session_manager.dart';
+import '../../../core/services/inventory_access_service.dart';
 import '../../../core/services/session_service.dart';
+import '../../../core/exceptions/odoo_error_mapper.dart';
+import '../../../core/services/connectivity_service.dart';
 import '../../../core/services/database_service.dart';
+import '../../../core/services/default_database_service.dart';
+import '../../../core/services/device_user_agent.dart';
+import '../pages/login_layout.dart' show DatabaseExpiry;
 import '../pages/totp_page.dart';
+import '../services/odoo_server_database.dart';
+import '../utils/server_url_failure.dart';
 
-/// Provider for managing the login flow, including server validation and database fetching.
+/// State and logic of the sign-in flow: server address, database choice and
+/// credentials.
+///
+/// The server setup and credentials screens each use their own instance.
 class LoginProvider with ChangeNotifier {
   GlobalKey<FormState> formKey = GlobalKey<FormState>();
+
+  /// Whether the typed address was checked and a database is available on it.
   bool urlCheck = false;
   bool disableFields = false;
   String? database;
   String? errorMessage;
+
+  /// Set by [login] when the credentials are valid but the server lacks the
+  /// required Inventory module. The session of that attempt is already
+  /// discarded.
+  bool moduleMissing = false;
+
+  /// Set by [login] when the credentials are valid but the user is a portal
+  /// user. The session of that attempt is already discarded.
+  bool accessDenied = false;
+
+  /// Set by [login] when the credentials are valid but the database's Odoo
+  /// subscription has expired. The session of that attempt is already
+  /// discarded.
+  bool databaseExpired = false;
   bool isLoading = false;
   bool isLoadingDatabases = false;
   List<String> dropdownItems = [];
+
+  /// Note shown under the database field.
+  String? dbInfoMessage;
+
+  /// Whether the server hides its database list but picks its own database
+  /// (`db_name` / `dbfilter`).
+  ///
+  /// There is nothing to choose or type then, and [login] learns the name
+  /// through [signInOnServerDatabase].
+  bool serverPicksDatabase = false;
+
+  /// Whether the server hides its database list and the database is settled
+  /// without the user.
+  ///
+  /// It is then the server's own ([serverPicksDatabase], or a detected name) or
+  /// the one last signed into on it, and the server screen shows no database
+  /// field.
+  bool databaseSettled = false;
   OdooClient? client;
   bool obscurePassword = true;
   List<String> _previousUrls = [];
+
+  /// Known server addresses to suggest, each with its scheme.
   List<String> get previousUrls => _previousUrls;
+
+  /// Database last used on each server address.
   final Map<String, String> _serverDatabaseMap = {};
   bool _disposed = false;
+
+  /// Counts the database lookups, so only the latest one is applied.
+  int _lookupId = 0;
   String _selectedProtocol = 'https://';
   String get selectedProtocol => _selectedProtocol;
   bool _isInitialized = false;
+
+  /// Whether the saved server history has finished loading.
   bool get isInitialized => _isInitialized;
 
   final TextEditingController urlController = TextEditingController();
   final TextEditingController emailController = TextEditingController();
   final TextEditingController passwordController = TextEditingController();
 
+  /// RPC client factory accepted for tests; the provider itself does not call
+  /// it.
   final OdooClient Function(String)? clientFactory;
   final DatabaseService _databaseService;
 
-  LoginProvider({this.clientFactory, DatabaseService? databaseService})
-    : _databaseService = databaseService ?? DatabaseService() {
+  /// Finds a server's database when it will not list them.
+  final Future<String?> Function(String baseUrl) _findDefaultDatabase;
+
+  LoginProvider({
+    this.clientFactory,
+    DatabaseService? databaseService,
+    Future<String?> Function(String baseUrl)? findDefaultDatabase,
+  }) : _databaseService = databaseService ?? DatabaseService(),
+       _findDefaultDatabase =
+           findDefaultDatabase ?? DefaultDatabaseService.getDefaultDatabase {
     _loadSavedCredentials();
   }
 
+  /// Returns the database last used on [fullUrl], or null.
+  ///
+  /// Also matches an entry saved with the other scheme, or without the trailing
+  /// slash [fullUrl] has.
   String? _resolveSavedDatabaseForUrl(String fullUrl) {
     if (_serverDatabaseMap.containsKey(fullUrl)) {
       return _serverDatabaseMap[fullUrl];
@@ -101,6 +169,8 @@ class LoginProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  /// Sets the loading flag. Starting also locks the fields and clears the
+  /// error.
   void setLoading(bool value) {
     isLoading = value;
     if (value) {
@@ -112,6 +182,8 @@ class LoginProvider with ChangeNotifier {
     _safeNotifyListeners();
   }
 
+  /// Moves [fullUrl] to the top of the saved server history, which keeps 10
+  /// addresses.
   Future<void> seedUrlToHistory(String fullUrl) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -133,6 +205,7 @@ class LoginProvider with ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Loads the known server addresses and the database last used on each one.
   Future<void> _loadSavedCredentials() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -141,7 +214,7 @@ class LoginProvider with ChangeNotifier {
 
       final Set<String> orderedUnique = <String>{};
 
-      String _normalize(String url) {
+      String normalize(String url) {
         String u = url.trim();
         if (u.isEmpty) return u;
 
@@ -154,7 +227,7 @@ class LoginProvider with ChangeNotifier {
 
       void addUrl(String? url) {
         if (url == null) return;
-        final normalized = _normalize(url);
+        final normalized = normalize(url);
         if (normalized.isEmpty) return;
         orderedUnique.add(normalized);
       }
@@ -231,6 +304,7 @@ class LoginProvider with ChangeNotifier {
     }
   }
 
+  /// Saves the server address and its database, never the login or password.
   Future<void> _saveCredentials() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -260,9 +334,12 @@ class LoginProvider with ChangeNotifier {
           await prefs.setString('server_db_map', jsonEncode(map));
         } catch (_) {}
       }
-    } catch (e) {}
+    } catch (_) {
+      // Only a convenience: the user can type the server again.
+    }
   }
 
+  /// Returns [url] with a scheme and without a trailing slash.
   String _normalizeUrl(String url) {
     String normalizedUrl = url.trim();
     if (!normalizedUrl.startsWith('http://') &&
@@ -275,6 +352,7 @@ class LoginProvider with ChangeNotifier {
     return normalizedUrl;
   }
 
+  /// Returns the typed address with its scheme, or an empty string.
   String getFullUrl() {
     final url = urlController.text.trim();
     if (url.isEmpty) return '';
@@ -284,18 +362,21 @@ class LoginProvider with ChangeNotifier {
     return '$_selectedProtocol$url';
   }
 
+  /// Returns the scheme of [fullUrl], or the selected one when it has none.
   String extractProtocol(String fullUrl) {
     if (fullUrl.startsWith('https://')) return 'https://';
     if (fullUrl.startsWith('http://')) return 'http://';
     return _selectedProtocol;
   }
 
+  /// Returns [fullUrl] without its scheme.
   String extractDomain(String fullUrl) {
     if (fullUrl.startsWith('https://')) return fullUrl.substring(8);
     if (fullUrl.startsWith('http://')) return fullUrl.substring(7);
     return fullUrl;
   }
 
+  /// Splits [fullUrl] into the protocol selector and the address field.
   void setUrlFromFullUrl(String fullUrl) {
     final protocol = extractProtocol(fullUrl);
     final domain = extractDomain(fullUrl);
@@ -309,6 +390,8 @@ class LoginProvider with ChangeNotifier {
     passwordController.clear();
     database = null;
     dropdownItems.clear();
+    serverPicksDatabase = false;
+    databaseSettled = false;
     urlCheck = false;
     errorMessage = null;
     isLoading = false;
@@ -317,7 +400,13 @@ class LoginProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  /// Fetches the list of available databases from the configured server URL.
+  /// Fetches the databases of the typed server and selects one.
+  ///
+  /// The database saved for this server comes first, then the previous
+  /// selection, then the one last signed into. The first in the list is used
+  /// only when nothing is selected yet. A server that lists none falls back to
+  /// its default database, the one it picks itself, or the one last used from
+  /// this device.
   Future<void> fetchDatabaseList() async {
     if (urlController.text.trim().isEmpty) {
       _resetDatabaseState();
@@ -333,11 +422,20 @@ class LoginProvider with ChangeNotifier {
       return;
     }
 
+    // A newer lookup, for a changed address, makes this one's answer stale.
+    final lookup = ++_lookupId;
+    bool isStale() => _disposed || lookup != _lookupId;
+
     final String? previousSelection = database;
+    // The database of the server before must not stay selected for this one.
+    database = null;
 
     isLoadingDatabases = true;
     urlCheck = false;
     errorMessage = null;
+    dbInfoMessage = null;
+    serverPicksDatabase = false;
+    databaseSettled = false;
 
     dropdownItems.clear();
     _safeNotifyListeners();
@@ -355,10 +453,20 @@ class LoginProvider with ChangeNotifier {
         ),
       ]);
 
+      if (isStale()) return;
       final dbList = response;
       if (dbList.isEmpty) {
-        errorMessage = 'No databases found on this server.';
-        urlCheck = false;
+        final defaultDb = await _defaultDatabaseOf(baseUrl);
+        if (isStale()) return;
+        if (defaultDb != null && defaultDb.isNotEmpty) {
+          _useDetectedDatabase(defaultDb);
+        } else if (!await _serverPicksDatabase(baseUrl) &&
+            !await _useRememberedDatabase(baseUrl)) {
+          if (isStale()) return;
+          errorMessage =
+              'This server does not expose the database list and no default database could be detected.';
+          urlCheck = false;
+        }
       } else {
         final uniqueDbList = dbList.toSet().toList();
         uniqueDbList.sort((a, b) => a.toString().compareTo(b.toString()));
@@ -424,50 +532,141 @@ class LoginProvider with ChangeNotifier {
           }
         }
       }
-    } on SocketException catch (e) {
-      if (e.toString().contains('Network is unreachable')) {
+    } on DatabaseListAccessDenied {
+      if (isStale()) return;
+      // The server answered but keeps its list private (`list_db = False`).
+      _resetDatabaseState();
+      final baseUrl = _normalizeUrl(urlController.text);
+      final defaultDb = await _defaultDatabaseOf(baseUrl);
+      if (isStale()) return;
+      if (defaultDb != null && defaultDb.isNotEmpty) {
+        _useDetectedDatabase(defaultDb);
+      } else if (!await _serverPicksDatabase(baseUrl) &&
+          !await _useRememberedDatabase(baseUrl)) {
+        if (isStale()) return;
+        // Odoo's own words for a hidden list with no database it picks.
         errorMessage =
-            'No internet connection. Please check your network settings and try again.';
-      } else if (e.toString().contains('Connection refused')) {
-        errorMessage =
-            'Server is not responding. Please verify the server URL and ensure the server is running.';
-      } else {
-        errorMessage =
-            'Network error occurred. Please check your internet connection and server URL.';
+            'The database manager has been disabled by the administrator';
+        urlCheck = false;
       }
-      _resetDatabaseState();
-    } on TimeoutException catch (_) {
-      errorMessage =
-          'Connection timed out. The server may be slow or unreachable. Please try again.';
-      _resetDatabaseState();
-    } on OdooException catch (e) {
-      errorMessage = _formatOdooError(e);
-      _resetDatabaseState();
-    } on FormatException catch (e) {
-      if (e.toString().toLowerCase().contains('html')) {
-        errorMessage =
-            'Invalid server response. This may not be an Odoo server or the URL path is incorrect.';
-      } else {
-        errorMessage =
-            'Server sent invalid data format. Please verify this is an Odoo server.';
-      }
-      _resetDatabaseState();
     } catch (e) {
-      errorMessage =
-          'Unable to connect to server. Please verify the server URL is correct.';
+      if (isStale()) return;
+      // A server that answers without JSON (a proxy blocking `/web/database/*`)
+      // may still pick its own database, or have one remembered.
+      final baseUrl = _normalizeUrl(urlController.text);
+      if (_isNonJsonAnswer(e) &&
+          (await _serverPicksDatabase(baseUrl) ||
+              await _useRememberedDatabase(baseUrl))) {
+        return;
+      }
+      if (isStale()) return;
+      errorMessage = serverUrlErrorMessage(e, scheme: _selectedProtocol);
       _resetDatabaseState();
     } finally {
-      isLoadingDatabases = false;
-      _safeNotifyListeners();
+      if (!isStale()) {
+        isLoadingDatabases = false;
+        _safeNotifyListeners();
+      }
     }
   }
+
+  /// The database [_findDefaultDatabase] finds, or null when it takes too long.
+  Future<String?> _defaultDatabaseOf(String baseUrl) => _findDefaultDatabase(
+    baseUrl,
+  ).timeout(const Duration(seconds: 30), onTimeout: () => null);
 
   void _resetDatabaseState() {
     database = null;
     urlCheck = false;
     dropdownItems.clear();
+    serverPicksDatabase = false;
+    databaseSettled = false;
   }
 
+  /// Whether [error] means the server answered with something other than
+  /// JSON, rather than not answering at all.
+  static bool _isNonJsonAnswer(Object error) {
+    final message = error.toString().toLowerCase();
+    return error is FormatException ||
+        message.contains('formatexception') ||
+        message.contains('<html') ||
+        message.contains('<!doctype');
+  }
+
+  /// Switches to [serverPicksDatabase] when the server, whose list is hidden or
+  /// empty, picks its own database. Returns whether it does; a changed address
+  /// is left to the lookup for the new one.
+  Future<bool> _serverPicksDatabase(String baseUrl) async {
+    // Checked over the same strict TLS the sign-in itself uses, so this mode
+    // is only offered where that sign-in can go through.
+    final client = DeviceUserAgentClient();
+    try {
+      if (!await OdooServerDatabase.serverPicksDatabase(
+        baseUrl,
+        client: client,
+      )) {
+        return false;
+      }
+    } finally {
+      client.close();
+    }
+    if (_disposed || _normalizeUrl(urlController.text) != baseUrl) return true;
+    _resetDatabaseState();
+    serverPicksDatabase = true;
+    databaseSettled = true;
+    urlCheck = true;
+    errorMessage = null;
+    dbInfoMessage = null;
+    return true;
+  }
+
+  /// Settles on the database last signed into on [baseUrl]'s server, as a
+  /// browser falls back to the one in its session cookie. Only for a server
+  /// that hides its list and picks no database itself. Returns whether there
+  /// was one; a changed address is left to the lookup for the new one.
+  Future<bool> _useRememberedDatabase(String baseUrl) async {
+    final remembered = await OdooServerDatabase.rememberedDatabase(baseUrl);
+    if (remembered == null) return false;
+    if (_disposed || _normalizeUrl(urlController.text) != baseUrl) return true;
+    _useDetectedDatabase(remembered);
+    return true;
+  }
+
+  /// Signs in through Odoo's login form on the database a [serverPicksDatabase]
+  /// server picks.
+  ///
+  /// Returns that session with the database's name. The session is the sign-in
+  /// itself, so do not sign in again by name. See
+  /// [OdooServerDatabase.signInOnServerDatabase] for what it throws.
+  Future<ServerDatabaseSession> signInOnServerDatabase({
+    required String serverUrl,
+    required String login,
+    required String password,
+  }) async {
+    final client = DeviceUserAgentClient();
+    try {
+      return await OdooServerDatabase.signInOnServerDatabase(
+        serverUrl: serverUrl,
+        login: login,
+        password: password,
+        client: client,
+      );
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Selects [db] as the only choice and marks the database as settled.
+  void _useDetectedDatabase(String db) {
+    dropdownItems = [db];
+    database = db;
+    urlCheck = true;
+    errorMessage = null;
+    databaseSettled = true;
+    dbInfoMessage = null;
+  }
+
+  /// Turns an Odoo error into a message for the user, by matching its text.
   String _formatOdooError(OdooException e) {
     final message = e.message.toLowerCase();
     if (message.contains('404') || message.contains('not found')) {
@@ -480,7 +679,7 @@ class LoginProvider with ChangeNotifier {
     } else if (message.contains('timeout') || message.contains('timed out')) {
       return 'Connection timed out. Please check your internet connection and try again.';
     } else if (message.contains('ssl') || message.contains('certificate')) {
-      return 'SSL certificate error. Try using HTTP instead of HTTPS, or contact your administrator.';
+      return 'The server\'s security certificate is not trusted. Ask your administrator to install a valid certificate.';
     } else if (message.contains('connection refused') ||
         message.contains('refused')) {
       return 'Connection refused. Please verify the server URL and port number are correct.';
@@ -494,12 +693,18 @@ class LoginProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  /// Performs login using the provided credentials and selected database.
+  /// Signs in with the typed credentials and returns whether the app may be
+  /// opened.
+  ///
+  /// The account is saved only after the expiry, module and portal checks pass;
+  /// [databaseExpired], [moduleMissing] or [accessDenied] is set when one of
+  /// them refuses it. An account with two-factor authentication continues on
+  /// [TotpPage], and this returns false.
   Future<bool> login(BuildContext context) async {
     if (!(formKey.currentState?.validate() ?? false)) {
       return false;
     }
-    if (database == null || database!.isEmpty) {
+    if (!serverPicksDatabase && (database == null || database!.isEmpty)) {
       errorMessage = 'Please select a database first.';
       _safeNotifyListeners();
       return false;
@@ -507,26 +712,116 @@ class LoginProvider with ChangeNotifier {
 
     isLoading = true;
     errorMessage = null;
+    moduleMissing = false;
+    accessDenied = false;
+    databaseExpired = false;
     disableFields = true;
     _safeNotifyListeners();
 
     try {
       final serverUrl = _normalizeUrl(urlController.text);
       final userLogin = emailController.text.trim();
-      final password = passwordController.text.trim();
+      // Not trimmed: spaces are part of a password in Odoo.
+      final password = passwordController.text;
 
       if (serverUrl.isEmpty || userLogin.isEmpty || password.isEmpty) {
         throw Exception('Please fill in all required fields.');
       }
 
-      final loginSuccess = await OdooSessionManager.loginAndSaveSession(
-        serverUrl: serverUrl,
-        database: database!,
-        userLogin: userLogin,
-        password: password,
-      );
+      // Restored if this attempt fails. Not null when a stored account signs in
+      // again, where a refusal must not sign out the account in use.
+      final previous = await OdooSessionManager.getCurrentSession();
+
+      // A server that hides its database list names the database it picks only
+      // to a signed-in user, so the login form's session is the sign-in.
+      String? formSessionId;
+      if (serverPicksDatabase && (database == null || database!.isEmpty)) {
+        try {
+          final signedIn = await signInOnServerDatabase(
+            serverUrl: serverUrl,
+            login: userLogin,
+            password: password,
+          );
+          database = signedIn.database;
+          formSessionId = signedIn.sessionId;
+        } on ServerDatabaseTwoFactorRequired {
+          // The two-factor screen signs in through the login form itself,
+          // which needs no database name, and reads the name back after.
+          if (context.mounted) {
+            await Navigator.of(context).push<bool>(
+              MaterialPageRoute(
+                builder: (_) => TotpPage(
+                  protocol: selectedProtocol,
+                  serverUrl: serverUrl,
+                  database: '',
+                  username: userLogin,
+                  password: password,
+                ),
+              ),
+            );
+          }
+          return false;
+        }
+      }
+
+      // Nothing is written to the device until every check below passes.
+      OdooSessionManager.beginProvisionalSession();
+
+      final bool loginSuccess;
+      try {
+        loginSuccess = await OdooSessionManager.loginAndSaveSession(
+          serverUrl: serverUrl,
+          database: database!,
+          userLogin: userLogin,
+          password: password,
+          sessionId: formSessionId,
+        );
+      } catch (_) {
+        await OdooSessionManager.discardProvisionalSession(previous);
+        rethrow;
+      }
+
+      if (!loginSuccess) {
+        await OdooSessionManager.discardProvisionalSession(previous);
+      }
 
       if (loginSuccess) {
+        // Checked first: nothing on an expired database is usable.
+        if (await DatabaseExpiry.isCurrentSessionExpired()) {
+          await OdooSessionManager.discardProvisionalSession(previous);
+          databaseExpired = true;
+          return false;
+        }
+
+        // Module before portal: a missing module must not be blamed on the
+        // user's access rights.
+        final accessService = InventoryAccessService();
+
+        final inventoryInstalled = await accessService
+            .isInventoryModuleInstalled();
+        if (!inventoryInstalled) {
+          await OdooSessionManager.discardProvisionalSession(previous);
+          moduleMissing = true;
+          errorMessage = InventoryAccessService.moduleMissingMessage;
+          return false;
+        }
+
+        final isPortal = await accessService.isPortalUser();
+        if (isPortal) {
+          await OdooSessionManager.discardProvisionalSession(previous);
+          accessDenied = true;
+          errorMessage = InventoryAccessService.portalUserMessage;
+          return false;
+        }
+
+        // Going back while the checks ran cancels the sign-in.
+        if (_disposed) {
+          await OdooSessionManager.discardProvisionalSession(previous);
+          return false;
+        }
+
+        await OdooSessionManager.commitProvisionalSession();
+
         await _saveCredentials();
         await _setAuthenticationTimestamp();
 
@@ -537,13 +832,18 @@ class LoginProvider with ChangeNotifier {
           if (currentSession != null) {
             await sessionService.storeAccount(currentSession, password);
           }
-        } catch (e) {}
+        } catch (_) {
+          // The user is signed in; only the account switcher misses the entry.
+        }
 
         return true;
       } else {
         errorMessage = 'Login failed. Please check your credentials.';
         return false;
       }
+    } on ServerDatabaseSignInException catch (e) {
+      errorMessage = e.message;
+      return false;
     } on SocketException catch (e) {
       if (e.toString().contains('Network is unreachable')) {
         errorMessage =
@@ -556,7 +856,7 @@ class LoginProvider with ChangeNotifier {
             'Network error occurred. Please check your internet connection and server URL.';
       }
       return false;
-    } on TimeoutException catch (e) {
+    } on TimeoutException {
       errorMessage =
           'Connection timed out. The server may be slow or unreachable. Please try again.';
       return false;
@@ -576,7 +876,7 @@ class LoginProvider with ChangeNotifier {
                 serverUrl: _normalizeUrl(urlController.text),
                 database: database!,
                 username: emailController.text.trim(),
-                password: passwordController.text.trim(),
+                password: passwordController.text,
               ),
             ),
           );
@@ -611,7 +911,7 @@ class LoginProvider with ChangeNotifier {
                 serverUrl: _normalizeUrl(urlController.text),
                 database: database!,
                 username: emailController.text.trim(),
-                password: passwordController.text.trim(),
+                password: passwordController.text,
               ),
             ),
           );
@@ -636,6 +936,8 @@ class LoginProvider with ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Whether [url] parses to an address with a host, adding the selected scheme
+  /// when it has none.
   bool isValidUrl(String url) {
     try {
       String urlToValidate = url.trim();
@@ -652,8 +954,9 @@ class LoginProvider with ChangeNotifier {
       );
 
       if (!urlRegExp.hasMatch(urlToValidate)) {
-        if (urlToValidate.contains(' ') || urlToValidate.contains('!!'))
+        if (urlToValidate.contains(' ') || urlToValidate.contains('!!')) {
           return false;
+        }
       }
 
       if (!urlToValidate.startsWith('http://') &&
@@ -667,12 +970,12 @@ class LoginProvider with ChangeNotifier {
     }
   }
 
+  /// Whether every field is filled and nothing is loading.
   bool get isFormReady {
     return urlController.text.trim().isNotEmpty &&
         emailController.text.trim().isNotEmpty &&
         passwordController.text.trim().isNotEmpty &&
-        database != null &&
-        database!.isNotEmpty &&
+        (serverPicksDatabase || (database != null && database!.isNotEmpty)) &&
         !isLoading &&
         !isLoadingDatabases;
   }
@@ -680,6 +983,13 @@ class LoginProvider with ChangeNotifier {
   String _formatError(dynamic e) {
     if (e is OdooException) {
       return _formatOdooError(e);
+    }
+
+    if (e is TlsException) {
+      return serverUrlErrorMessage(e, scheme: _selectedProtocol);
+    }
+    if (e is NoInternetException || e is ServerUnreachableException) {
+      return OdooErrorMapper.toUserMessage(e);
     }
 
     final message = e.toString().toLowerCase();

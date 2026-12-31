@@ -1,3 +1,6 @@
+import '../../../core/utils/odoo_value.dart';
+
+/// A warehouse (`stock.warehouse`) as shown in the list.
 class Warehouse {
   final int id;
   final String name;
@@ -15,6 +18,7 @@ class Warehouse {
     this.lotStockName,
   });
 
+  /// Reads an Odoo record or the cached form written by [toJson].
   factory Warehouse.fromJson(Map<String, dynamic> json) {
     String? company;
     final companyField = json['company_id'];
@@ -39,13 +43,16 @@ class Warehouse {
     return Warehouse(
       id: json['id'] as int,
       name: (json['name'] ?? '').toString(),
-      code: (json['code'] ?? '').toString(),
+      code: odooString(json['code']),
       companyName: company,
       lotStockId: lotStockId,
       lotStockName: lotStockName,
     );
   }
 
+  /// Builds the cached form.
+  ///
+  /// The company is stored as `[0, name]`, as only its name is kept.
   Map<String, dynamic> toJson() {
     return {
       'id': id,

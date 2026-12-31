@@ -5,7 +5,9 @@ import 'package:image_picker/image_picker.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:provider/provider.dart';
+import '../../../core/exceptions/odoo_error_mapper.dart';
 import '../../../core/routing/app_routes.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/providers/logout_view_model.dart';
 import '../../../shared/widgets/snackbars/custom_snackbar.dart';
 import '../providers/profile_provider.dart';
@@ -15,10 +17,8 @@ import 'package:mobo_inv_app/features/profile/widgets/switch_account_widget.dart
 import '../../../shared/widgets/action_tile.dart';
 import '../../../shared/widgets/connection_status_widget.dart';
 
-/// A screen that provides a high-level overview of the user's profile and app configuration.
-///
-/// This screen serves as a central hub for accessing settings, switching accounts,
-/// managing profile photos, and initiating logout.
+/// The Configuration screen: the user's profile card with links to the profile
+/// details, the settings, the account switcher and logout.
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
 
@@ -26,6 +26,7 @@ class ProfileScreen extends StatefulWidget {
   State<ProfileScreen> createState() => _ProfileScreenState();
 }
 
+/// Loads the profile and handles picking a photo.
 class _ProfileScreenState extends State<ProfileScreen> {
   final ImagePicker _picker = ImagePicker();
 
@@ -37,6 +38,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     });
   }
 
+  /// Lets the user pick a photo and saves it as their profile image.
   Future<void> _pickImageFromSource(ImageSource source) async {
     try {
       final picked = await _picker.pickImage(
@@ -65,7 +67,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
         CustomSnackbar.show(
           context: context,
           title: 'Error',
-          message: 'Failed to update image: $e',
+          message:
+              'Failed to update image: ${OdooErrorMapper.toUserMessage(e)}',
           type: SnackbarType.error,
         );
       }
@@ -79,15 +82,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
-      backgroundColor: isDark ? Colors.grey[900] : Colors.white,
+      backgroundColor: isDark ? AppTheme.darkSurface : Colors.grey[50],
       builder: (context) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
           Container(
             width: 40,
             height: 4,
-            margin: const EdgeInsets.only(bottom: 12),
+            margin: const EdgeInsets.only(bottom: 8),
             decoration: BoxDecoration(
               color: isDark ? Colors.grey[700] : Colors.grey[300],
               borderRadius: BorderRadius.circular(2),
@@ -185,12 +188,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
           if (provider.userData == null) {
             return ConnectionStatusWidget(
               serverUnreachable: true,
-              onRetry: () => provider.fetchUserProfile(forceRefresh: true),
+              onRetry: () => provider.fetchUserProfile(),
             );
           }
 
           return RefreshIndicator(
-            onRefresh: () => provider.fetchUserProfile(forceRefresh: true),
+            onRefresh: () => provider.fetchUserProfile(),
             child: SingleChildScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
               child: Column(
@@ -227,34 +230,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Widget _buildQuickActionsSection(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardColor = isDark ? Colors.grey[900] : Colors.white;
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 20),
-      decoration: BoxDecoration(
-        color: cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withOpacity(0.08)
-              : Colors.black.withOpacity(0.06),
-        ),
-        boxShadow: [
-          if (!isDark)
-            BoxShadow(
-              blurRadius: 16,
-              spreadRadius: 2,
-              offset: const Offset(0, 6),
-              color: Colors.black.withOpacity(0.06),
-            ),
-        ],
-      ),
+      // Keeps the rows' ripples inside the rounded corners.
+      clipBehavior: Clip.antiAlias,
+      decoration: AppTheme.cardDecoration(isDark),
       child: Column(
         children: [
           ActionTile(
             title: 'Settings',
             subtitle: 'App preferences and sync options',
-            icon: Icons.settings_outlined,
+            icon: HugeIcons.strokeRoundedSettings01,
             onTap: () async {
               try {
                 await context.pushNamed(AppRoutes.settings);
@@ -278,7 +265,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 builder: (ctx) => ActionTile(
                   title: 'Logout',
                   subtitle: 'Sign out from this device',
-                  icon: Icons.logout_outlined,
+                  icon: HugeIcons.strokeRoundedLogout01,
                   destructive: true,
                   trailing: const SizedBox.shrink(),
                   onTap: () => ctx.read<LogoutViewModel>().confirmLogout(ctx),
@@ -292,8 +279,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Widget _buildLoadingShimmer(bool isDark) {
-    final shimmerBase = isDark ? Colors.grey[800]! : Colors.grey[300]!;
-    final shimmerHighlight = isDark ? Colors.grey[700]! : Colors.grey[100]!;
+    final shimmerBase = AppTheme.shimmerBase(isDark);
+    final shimmerHighlight = AppTheme.shimmerHighlight(isDark);
     final placeholderColor = isDark ? Colors.grey[900]! : Colors.white;
     final cardColor = isDark ? Colors.grey[900] : Colors.white;
 
@@ -311,14 +298,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               decoration: BoxDecoration(
                 color: cardColor,
                 borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.05),
-                    blurRadius: 16,
-                    spreadRadius: 2,
-                    offset: const Offset(0, 6),
-                  ),
-                ],
+                boxShadow: AppShadows.card,
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
@@ -381,8 +361,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
                   color: isDark
-                      ? Colors.white.withOpacity(0.08)
-                      : Colors.black.withOpacity(0.06),
+                      ? Colors.white.withValues(alpha: 0.08)
+                      : Colors.black.withValues(alpha: 0.06),
                 ),
               ),
               child: Column(

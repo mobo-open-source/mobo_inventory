@@ -1,4 +1,7 @@
+import '../../../core/odoo/odoo_datetime.dart';
+import '../../../core/utils/odoo_value.dart';
 
+/// One stock move line (`stock.move.line`) of the move history.
 class MoveHistoryItem {
   final int id;
   final DateTime? date;
@@ -10,6 +13,9 @@ class MoveHistoryItem {
   final String? toLocation;
   final int? fromLocationId;
   final int? toLocationId;
+
+  /// Positive for stock coming in and negative for stock going out, once the
+  /// service has signed it.
   final double quantity;
   final String? status;
   final String? productCategory;
@@ -32,8 +38,11 @@ class MoveHistoryItem {
     this.transfer,
   });
 
+  /// Reads a move line, with many2one values as maps or `[id, name]` lists.
+  ///
+  /// The quantity is taken from the first of the field names used by the
+  /// different Odoo releases.
   factory MoveHistoryItem.fromJson(Map<String, dynamic> json) {
-
     int? productId;
     String? productName;
     final p = json['product_id'];
@@ -83,8 +92,8 @@ class MoveHistoryItem {
       reference = mv['name']?.toString() ?? mv['display_name']?.toString();
     } else if (mv is List && mv.isNotEmpty) {
       reference = mv.length > 1 ? mv[1].toString() : null;
-    } else if (json['reference'] != null) {
-      reference = json['reference'].toString();
+    } else {
+      reference = odooString(json['reference']);
     }
 
     String? transfer;
@@ -95,13 +104,15 @@ class MoveHistoryItem {
       transfer = pk.length > 1 ? pk[1].toString() : null;
     }
 
-    DateTime? date;
-    final d = json['date']?.toString();
-    if (d != null) {
-      date = DateTime.tryParse(d);
-    }
+    final date = parseOdooDateTime(json['date']);
 
-    final qty = (json['quantity'] ?? json['qty_done'] ?? json['quantity_done'] ?? json['product_uom_qty'] ?? 0) as num;
+    final qty =
+        (json['quantity'] ??
+                json['qty_done'] ??
+                json['quantity_done'] ??
+                json['product_uom_qty'] ??
+                0)
+            as num;
 
     return MoveHistoryItem(
       id: json['id'] as int,

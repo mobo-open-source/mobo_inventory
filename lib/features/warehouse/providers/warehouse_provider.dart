@@ -3,9 +3,13 @@ import '../../../core/exceptions/odoo_error_mapper.dart';
 import '../models/warehouse_model.dart';
 import '../services/warehouse_service.dart';
 
+/// Holds the warehouse list with its filters, paging and grouping.
 class WarehouseProvider with ChangeNotifier {
   final WarehouseService _service = WarehouseService();
   bool _isDisposed = false;
+
+  /// Identifies the latest load, so an older answer cannot replace a newer one.
+  int _requestId = 0;
 
   List<Warehouse> _warehouses = [];
   bool _isLoading = false;
@@ -28,9 +32,15 @@ class WarehouseProvider with ChangeNotifier {
   int get currentPage => _currentPage;
   int get pageSize => _pageSize;
   String? get selectedGroupBy => _selectedGroupBy;
+
+  /// How many warehouses a fetch asks for: one page, or all when grouped.
+  ///
+  /// The groups are built in the app, so a grouped list needs every record.
+  int? get _fetchLimit => _selectedGroupBy == null ? _pageSize : null;
   bool get filterHasStockLocation => _filterHasStockLocation;
   bool get filterHasCode => _filterHasCode;
 
+  /// The range on screen and the total, such as `1-20/34`.
   String getPaginationText() {
     if (_totalCount == 0) return '0 items';
     final start = (_currentPage * _pageSize) + 1;
@@ -40,6 +50,7 @@ class WarehouseProvider with ChangeNotifier {
     return '$start-$end/$_totalCount';
   }
 
+  /// Notifies listeners unless the provider was disposed during a fetch.
   void _safeNotifyListeners() {
     if (!_isDisposed) {
       notifyListeners();
@@ -49,6 +60,7 @@ class WarehouseProvider with ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    _requestId++;
     super.dispose();
   }
 
@@ -67,6 +79,7 @@ class WarehouseProvider with ChangeNotifier {
   bool get canGoToPreviousPage => _currentPage > 0;
   bool get canGoToNextPage => (_currentPage + 1) * _pageSize < _totalCount;
 
+  /// Shows the cached list, if there is one.
   Future<void> loadCachedWarehouses() async {
     try {
       final cached = await _service.loadCachedWarehouses();
@@ -76,22 +89,33 @@ class WarehouseProvider with ChangeNotifier {
         _isLoading = false;
         notifyListeners();
       }
-    } catch (e) {
-          }
+    } catch (_) {
+      // The server is asked next.
+    }
   }
 
+  /// Reloads the first page and the total.
+  ///
+  /// [searchQuery] keeps its current value when null. Unless [forceRefresh] is
+  /// true, an empty list shows the cached one first, and the call is ignored
+  /// while another load is running.
   Future<void> fetchWarehouses({
     String? searchQuery,
     bool forceRefresh = false,
   }) async {
+    if (_isLoading &&
+        !forceRefresh &&
+        (searchQuery == null || searchQuery == _searchQuery)) {
+      return;
+    }
+    final requestId = ++_requestId;
 
     if (!forceRefresh &&
         _warehouses.isEmpty &&
         (searchQuery == null || searchQuery.isEmpty)) {
       await loadCachedWarehouses();
+      if (requestId != _requestId) return;
     }
-
-    if (_isLoading && !forceRefresh) return;
 
     _searchQuery = searchQuery ?? _searchQuery;
     _isLoading = true;
@@ -109,7 +133,7 @@ class WarehouseProvider with ChangeNotifier {
     try {
       final warehouses = await _service.fetchWarehouses(
         searchQuery: _searchQuery.isEmpty ? null : _searchQuery,
-        limit: _pageSize,
+        limit: _fetchLimit,
         offset: 0,
         hasStockLocation: _filterHasStockLocation,
         hasCode: _filterHasCode,
@@ -121,6 +145,7 @@ class WarehouseProvider with ChangeNotifier {
         hasCode: _filterHasCode,
       );
 
+      if (requestId != _requestId) return;
       _warehouses = warehouses;
       _totalCount = count;
 
@@ -128,10 +153,13 @@ class WarehouseProvider with ChangeNotifier {
         await _service.cacheWarehouses(warehouses);
       }
     } catch (e) {
+      if (requestId != _requestId) return;
       _error = OdooErrorMapper.toUserMessage(e);
     } finally {
-      _isLoading = false;
-      _safeNotifyListeners();
+      if (requestId == _requestId) {
+        _isLoading = false;
+        _safeNotifyListeners();
+      }
     }
   }
 
@@ -147,7 +175,9 @@ class WarehouseProvider with ChangeNotifier {
     await _fetchPage();
   }
 
+  /// Loads the rows of [_currentPage], keeping the known total.
   Future<void> _fetchPage() async {
+    final requestId = ++_requestId;
     _isLoading = true;
     _warehouses = [];
     _error = null;
@@ -157,18 +187,22 @@ class WarehouseProvider with ChangeNotifier {
       final offset = _currentPage * _pageSize;
       final warehouses = await _service.fetchWarehouses(
         searchQuery: _searchQuery.isEmpty ? null : _searchQuery,
-        limit: _pageSize,
+        limit: _fetchLimit,
         offset: offset,
         hasStockLocation: _filterHasStockLocation,
         hasCode: _filterHasCode,
       );
 
+      if (requestId != _requestId) return;
       _warehouses = warehouses;
     } catch (e) {
+      if (requestId != _requestId) return;
       _error = OdooErrorMapper.toUserMessage(e);
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (requestId == _requestId) {
+        _isLoading = false;
+        _safeNotifyListeners();
+      }
     }
   }
 
@@ -176,6 +210,9 @@ class WarehouseProvider with ChangeNotifier {
     await fetchWarehouses(forceRefresh: true);
   }
 
+  /// Creates a warehouse, reloads the list and returns the warehouse's id.
+  ///
+  /// Sets [error] and rethrows on failure.
   Future<int> createWarehouse({
     required String name,
     required String code,
@@ -204,7 +241,9 @@ class WarehouseProvider with ChangeNotifier {
     }
   }
 
+  /// Drops the loaded data, the search, the filters and the grouping.
   void resetState() {
+    _requestId++;
     _warehouses = [];
     _isLoading = false;
     _error = null;
@@ -215,8 +254,9 @@ class WarehouseProvider with ChangeNotifier {
     _filterHasStockLocation = false;
     _filterHasCode = false;
     notifyListeners();
-      }
+  }
 
+  /// Removes the search, the filters and the grouping, without reloading.
   void clearFilters() {
     _searchQuery = '';
     _selectedGroupBy = null;
@@ -226,6 +266,7 @@ class WarehouseProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  /// Sets the group-by option, or null for none, without reloading.
   void setGroupBy(String? value) {
     _selectedGroupBy = value;
     notifyListeners();

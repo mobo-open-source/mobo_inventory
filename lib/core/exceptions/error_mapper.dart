@@ -3,9 +3,13 @@ import 'app_exceptions.dart';
 import 'dart:io';
 import 'dart:async';
 
+/// Turns raw errors into typed [AppException]s.
 class ErrorMapper {
+  /// Returns the [AppException] that matches [error].
+  ///
+  /// Known exception types are checked first, then the error's text. Anything
+  /// unrecognised becomes an [UnknownException].
   static AppException toAppException(Object error, [StackTrace? stack]) {
-
     if (error is NoInternetException) {
       return NetworkException(error.message, cause: error);
     }

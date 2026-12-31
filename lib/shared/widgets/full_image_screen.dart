@@ -1,7 +1,7 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
-/// A full-screen viewer for images with pinch-to-zoom capabilities.
+/// Full-screen viewer for one image, with pinch-to-zoom from 0.5x to 4x.
 class FullImageScreen extends StatelessWidget {
   final Uint8List imageBytes;
   final String title;

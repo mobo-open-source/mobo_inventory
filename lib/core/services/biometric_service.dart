@@ -1,9 +1,11 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:local_auth/error_codes.dart' as auth_error;
 import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Service for managing biometric authentication (Fingerprint, Face ID, etc.).
+/// Unlocks the app with a fingerprint, a face or the device's own PIN, and
+/// stores whether the user turned the lock on.
 class BiometricService {
   static LocalAuthentication? _localAuth;
   static bool _isInitialized = false;
@@ -21,7 +23,7 @@ class BiometricService {
     _isInitialized = true;
   }
 
-  /// Checks if biometric authentication is available on the device.
+  /// Whether the device supports biometrics. False when that cannot be read.
   static Future<bool> isBiometricAvailable() async {
     try {
       await _ensureInitialized();
@@ -39,13 +41,12 @@ class BiometricService {
       final bool canCheckBiometrics = await _localAuth!.canCheckBiometrics;
 
       return canCheckBiometrics;
-    } on PlatformException catch (e) {
-      return false;
-    } catch (e) {
+    } catch (_) {
       return false;
     }
   }
 
+  /// Returns the kinds of biometrics enrolled on the device.
   static Future<List<BiometricType>> getAvailableBiometrics() async {
     try {
       await _ensureInitialized();
@@ -57,18 +58,23 @@ class BiometricService {
     }
   }
 
+  /// Whether the user turned the app lock on.
   static Future<bool> isBiometricEnabled() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getBool('biometric_enabled') ?? false;
   }
 
+  /// Saves whether the app lock is on.
   static Future<void> setBiometricEnabled(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('biometric_enabled', enabled);
   }
 
-  /// Authenticates the user using biometrics.
-  /// [reason] is the message displayed to the user in the system dialog.
+  /// Asks the user to unlock and returns whether they did. The system dialog
+  /// shows [reason].
+  ///
+  /// The device PIN, pattern or password is accepted too (`biometricOnly` is
+  /// false).
   static Future<bool> authenticateWithBiometrics({
     String reason = 'Please authenticate to access the app',
   }) async {
@@ -93,24 +99,47 @@ class BiometricService {
       );
 
       return didAuthenticate;
-    } on PlatformException catch (e) {
-      switch (e.code) {
-        case 'NotAvailable':
-          break;
-        case 'NotEnrolled':
-          break;
-        case 'LockedOut':
-          break;
-        case 'PermanentlyLockedOut':
-          break;
-        default:
-      }
-      return false;
-    } catch (e) {
+    } catch (_) {
       return false;
     }
   }
 
+  /// Asks for the biometrics or the device's own PIN, pattern or password, and
+  /// returns whether the app may open.
+  ///
+  /// A phone whose screen lock was removed has nothing left to ask for, and the
+  /// user could never get in again: the app lock is then switched off and the
+  /// app opens. A locked-out fingerprint or face is not that case, as the
+  /// device's PIN still works.
+  static Future<bool> unlock({required String reason}) async {
+    try {
+      await _ensureInitialized();
+      final auth = _localAuth;
+      if (auth == null) return false;
+      if (await auth.isDeviceSupported()) {
+        return await auth.authenticate(
+          localizedReason: reason,
+          options: const AuthenticationOptions(
+            biometricOnly: false,
+            stickyAuth: true,
+            useErrorDialogs: true,
+          ),
+        );
+      }
+    } on PlatformException catch (e) {
+      // Some phones only say there is no screen lock once they are asked.
+      if (e.code != auth_error.passcodeNotSet &&
+          e.code != auth_error.notAvailable) {
+        return false;
+      }
+    } catch (_) {
+      return false;
+    }
+    await setBiometricEnabled(false);
+    return true;
+  }
+
+  /// Returns the name shown for [type].
   static String getBiometricTypeName(BiometricType type) {
     switch (type) {
       case BiometricType.face:
@@ -126,11 +155,13 @@ class BiometricService {
     }
   }
 
+  /// Returns the names of the biometrics enrolled on the device.
   static Future<List<String>> getAvailableBiometricNames() async {
     final types = await getAvailableBiometrics();
     return types.map((type) => getBiometricTypeName(type)).toList();
   }
 
+  /// Whether the app lock is on and the device can show it.
   static Future<bool> shouldPromptBiometric() async {
     try {
       final isEnabled = await isBiometricEnabled();
@@ -145,6 +176,7 @@ class BiometricService {
     }
   }
 
+  /// Returns the text to show for a `local_auth` error.
   static String getErrorMessage(PlatformException e) {
     switch (e.code) {
       case 'NotAvailable':
@@ -164,11 +196,14 @@ class BiometricService {
     }
   }
 
+  /// Prepares the plugin ahead of the first unlock. Failures are ignored.
   static Future<void> initialize() async {
     try {
       await _ensureInitialized();
 
       await _localAuth?.isDeviceSupported();
-    } catch (e) {}
+    } catch (_) {
+      // Asked again when the app is unlocked.
+    }
   }
 }

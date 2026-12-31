@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import '../../../core/exceptions/odoo_error_mapper.dart';
+import '../../../core/odoo/odoo_compat.dart';
+import '../../../core/odoo/odoo_datetime.dart';
 import '../../../core/services/odoo_session_manager.dart';
-import '../../../core/services/odoo_metadata_service.dart';
 import '../models/transfer_model.dart';
 import '../services/transfer_service.dart';
 
-/// State manager for internal transfer operations, handling fetching, filtering, and creation.
+/// Holds the internal transfer list with its filters, groups and pages, and
+/// creates, edits and processes transfers.
 class TransferProvider extends ChangeNotifier {
   final TransferService _service = TransferService();
 
@@ -17,6 +19,15 @@ class TransferProvider extends ChangeNotifier {
   final int _pageSize = 20;
   bool _hasLoadedOnce = false;
 
+  /// Number of the latest list fetch (a search or a page).
+  ///
+  /// An answer to an older fetch is dropped, so a slow search cannot overwrite
+  /// what a newer one loaded.
+  int _listSeq = 0;
+
+  /// Number of the latest group-summary fetch, used like [_listSeq].
+  int _groupSeq = 0;
+
   String _searchQuery = '';
   List<String> _selectedStates = [];
   DateTime? _startDate;
@@ -25,6 +36,9 @@ class TransferProvider extends ChangeNotifier {
 
   Map<String, int> _groupSummary = {};
   final Map<String, List<InternalTransfer>> _loadedGroups = {};
+
+  /// The Odoo domain that selects each group's transfers, by group label.
+  final Map<String, List<dynamic>> _groupDomains = {};
 
   List<Map<String, dynamic>> _pickingTypes = [];
   List<Map<String, dynamic>> _locations = [];
@@ -59,6 +73,7 @@ class TransferProvider extends ChangeNotifier {
   bool get canGoToNextPage => (_currentPage + 1) * _pageSize < _totalCount;
   bool get hasLoadedOnce => _hasLoadedOnce;
 
+  /// Returns the pager text, such as `21-40/57`.
   String getPaginationText() {
     if (_totalCount == 0 && _transfers.isEmpty) return "0 items";
     if (_totalCount == 0) return "${_transfers.length} items";
@@ -68,6 +83,8 @@ class TransferProvider extends ChangeNotifier {
     return "$pageStart-$pageEnd/$_totalCount";
   }
 
+  /// Loads the internal operation types of the allowed companies, then reloads
+  /// the transfer list.
   Future<void> fetchPickingTypes() async {
     try {
       _isLoading = true;
@@ -115,6 +132,7 @@ class TransferProvider extends ChangeNotifier {
     }
   }
 
+  /// Loads up to 100 internal locations of the allowed companies.
   Future<void> fetchLocations() async {
     try {
       final allowedIds =
@@ -148,6 +166,8 @@ class TransferProvider extends ChangeNotifier {
     }
   }
 
+  /// Loads up to 50 products, matching [search] against their name and
+  /// internal reference.
   Future<void> fetchProducts({String? search}) async {
     try {
       final domain = [];
@@ -190,12 +210,17 @@ class TransferProvider extends ChangeNotifier {
     }
   }
 
+  /// Creates a draft transfer with its moves and returns its id.
+  ///
+  /// The operation type and both locations must belong to one company. If a
+  /// move cannot be created the picking is deleted again, so a failed create
+  /// leaves no empty transfer behind. Sets [error] and rethrows on failure.
   Future<int?> createInternalTransfer({
     required int pickingTypeId,
     required int locationId,
     required int locationDestId,
     required List<Map<String, dynamic>> moveLines,
-    String? scheduledDate,
+    DateTime? scheduledDate,
   }) async {
     try {
       _isLoading = true;
@@ -203,10 +228,10 @@ class TransferProvider extends ChangeNotifier {
       notifyListeners();
 
       final formattedDate = scheduledDate != null
-          ? _formatDateTimeForOdoo(scheduledDate)
+          ? formatOdooDateTime(scheduledDate)
           : null;
 
-      int? _extractCompanyId(dynamic cmp) {
+      int? extractCompanyId(dynamic cmp) {
         if (cmp is int) return cmp;
         if (cmp is List && cmp.isNotEmpty) return cmp[0] as int?;
         return null;
@@ -218,29 +243,34 @@ class TransferProvider extends ChangeNotifier {
           (e) => (e['id'] as int) == pickingTypeId,
           orElse: () => <String, dynamic>{},
         );
-        companyIdForPicking = _extractCompanyId(pt['company_id']);
+        companyIdForPicking = extractCompanyId(pt['company_id']);
       } catch (_) {}
 
       companyIdForPicking ??= await OdooSessionManager.getSelectedCompanyId();
 
-      int? _locCompany(int id) {
+      int? locCompany(int id) {
         try {
           final loc = _locations.firstWhere(
             (e) => (e['id'] as int) == id,
             orElse: () => <String, dynamic>{},
           );
-          return _extractCompanyId(loc['company_id']);
+          return extractCompanyId(loc['company_id']);
         } catch (_) {
           return null;
         }
       }
 
-      bool _companyMatches(int? a, int? b) => a == null || b == null || a == b;
+      bool companyMatches(int? a, int? b) => a == null || b == null || a == b;
 
-      final srcCmp = _locCompany(locationId);
-      final dstCmp = _locCompany(locationDestId);
-      if (!_companyMatches(companyIdForPicking, srcCmp) ||
-          !_companyMatches(companyIdForPicking, dstCmp)) {
+      // The cached list may be stale, so the server is asked first.
+      final srcCmp =
+          await _service.fetchLocationCompanyId(locationId) ??
+          locCompany(locationId);
+      final dstCmp =
+          await _service.fetchLocationCompanyId(locationDestId) ??
+          locCompany(locationDestId);
+      if (!companyMatches(companyIdForPicking, srcCmp) ||
+          !companyMatches(companyIdForPicking, dstCmp)) {
         _isLoading = false;
         _error =
             'Selected Operation Type and Locations must belong to the same company.';
@@ -248,9 +278,11 @@ class TransferProvider extends ChangeNotifier {
         throw Exception(_error);
       }
 
-      final allowed = companyIdForPicking != null
-          ? [companyIdForPicking]
-          : <int>[];
+      final allowed = <int>{
+        if (companyIdForPicking != null) companyIdForPicking,
+        if (srcCmp != null) srcCmp,
+        if (dstCmp != null) dstCmp,
+      }.toList();
 
       final pickingResult = await OdooSessionManager.callKwWithCompany(
         {
@@ -278,36 +310,54 @@ class TransferProvider extends ChangeNotifier {
           ? pickingResult
           : int.parse(pickingResult.toString());
 
-      final session = await OdooSessionManager.getCurrentSession();
-      final versionStr = session?.odooSession.serverVersion ?? '16';
-      final majorVersion = int.tryParse(versionStr.split('.').first) ?? 16;
-      final isOdoo19OrNewer = majorVersion >= 19;
+      final compat = await OdooCompat.current();
 
-      for (final line in moveLines) {
-        final Map<String, dynamic> moveVals = {
-          'picking_id': pickingId,
-          'product_id': line['product_id'],
-          'product_uom_qty': line['quantity'],
-          'product_uom': line['product_uom'],
-          'location_id': locationId,
-          'location_dest_id': locationDestId,
-          'price_unit': (line['unit_price'] as num?)?.toDouble() ?? 0.0,
-        };
+      try {
+        for (final line in moveLines) {
+          final Map<String, dynamic> moveVals = {
+            'picking_id': pickingId,
+            'product_id': line['product_id'],
+            'product_uom_qty': line['quantity'],
+            compat.stockMoveUomField: line['product_uom'],
+            'location_id': locationId,
+            'location_dest_id': locationDestId,
+            'price_unit': (line['unit_price'] as num?)?.toDouble() ?? 0.0,
+            // Odoo computes scheduled_date from the moves' `date`, so a move
+            // without one reschedules the transfer to now.
+            if (formattedDate != null) 'date': formattedDate,
+          };
 
-        if (!isOdoo19OrNewer) {
-          moveVals['name'] = line['product_name'] ?? 'Internal Transfer';
+          if (compat.stockMoveHasName) {
+            moveVals['name'] = line['product_name'] ?? 'Internal Transfer';
+          }
+
+          await OdooSessionManager.callKwWithCompany(
+            {
+              'model': 'stock.move',
+              'method': 'create',
+              'args': [moveVals],
+              'kwargs': {},
+            },
+            companyId: companyIdForPicking,
+            allowedCompanyIds: allowed,
+          );
         }
-
-        final moveResult = await OdooSessionManager.callKwWithCompany(
-          {
-            'model': 'stock.move',
-            'method': 'create',
-            'args': [moveVals],
-            'kwargs': {},
-          },
-          companyId: companyIdForPicking,
-          allowedCompanyIds: allowed,
-        );
+      } catch (_) {
+        try {
+          await OdooSessionManager.callKwWithCompany(
+            {
+              'model': 'stock.picking',
+              'method': 'unlink',
+              'args': [
+                [pickingId],
+              ],
+              'kwargs': {},
+            },
+            companyId: companyIdForPicking,
+            allowedCompanyIds: allowed,
+          );
+        } catch (_) {}
+        rethrow;
       }
 
       _isLoading = false;
@@ -322,143 +372,16 @@ class TransferProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> confirmTransfer(int pickingId) async {
-    try {
-      _isLoading = true;
-      _error = null;
-      notifyListeners();
-
-      int? pickingCompanyId;
-      try {
-        final readRes = await OdooSessionManager.safeCallKwWithoutCompany({
-          'model': 'stock.picking',
-          'method': 'read',
-          'args': [
-            [pickingId],
-            ['company_id'],
-          ],
-          'kwargs': {},
-        });
-        if (readRes is List && readRes.isNotEmpty) {
-          final item = Map<String, dynamic>.from(readRes.first);
-          final cmp = item['company_id'];
-          if (cmp is int) {
-            pickingCompanyId = cmp;
-          } else if (cmp is List && cmp.isNotEmpty) {
-            final first = cmp.first;
-            if (first is int) pickingCompanyId = first;
-          }
-        }
-      } catch (_) {}
-      final singleAllowed = pickingCompanyId != null
-          ? [pickingCompanyId]
-          : <int>[];
-
-      final confirmResult = await OdooSessionManager.callKwWithCompany(
-        {
-          'model': 'stock.picking',
-          'method': 'action_confirm',
-          'args': [
-            [pickingId],
-          ],
-          'kwargs': {},
-        },
-        companyId: pickingCompanyId,
-        allowedCompanyIds: singleAllowed,
-      );
-
-      final session = await OdooSessionManager.getCurrentSession();
-      final versionStr = session?.odooSession.serverVersion ?? '16';
-      final majorVersion = int.tryParse(versionStr.split('.').first) ?? 16;
-      final isOdoo19OrNewer = majorVersion >= 19;
-      final moveIdsField = isOdoo19OrNewer
-          ? 'move_ids'
-          : 'move_ids_without_package';
-
-      final movesResult = await OdooSessionManager.callKwWithCompany(
-        {
-          'model': 'stock.picking',
-          'method': 'read',
-          'args': [
-            [pickingId],
-            [moveIdsField],
-          ],
-          'kwargs': {},
-        },
-        companyId: pickingCompanyId,
-        allowedCompanyIds: singleAllowed,
-      );
-
-      if (movesResult is List && movesResult.isNotEmpty) {
-        final pickingData = movesResult.first as Map<String, dynamic>;
-        final moveIds = pickingData[moveIdsField];
-
-        if (moveIds is List && moveIds.isNotEmpty) {
-          final moveLinesResult = await OdooSessionManager.callKwWithCompany(
-            {
-              'model': 'stock.move',
-              'method': 'read',
-              'args': [
-                moveIds,
-                ['id', 'product_uom_qty'],
-              ],
-              'kwargs': {},
-            },
-            companyId: pickingCompanyId,
-            allowedCompanyIds: singleAllowed,
-          );
-
-          if (moveLinesResult is List) {
-            for (final move in moveLinesResult) {
-              if (move is Map<String, dynamic>) {
-                await OdooSessionManager.callKwWithCompany(
-                  {
-                    'model': 'stock.move',
-                    'method': 'write',
-                    'args': [
-                      [move['id']],
-                      {'quantity_done': move['product_uom_qty']},
-                    ],
-                    'kwargs': {},
-                  },
-                  companyId: pickingCompanyId,
-                  allowedCompanyIds: singleAllowed,
-                );
-              }
-            }
-          }
-
-          await OdooSessionManager.callKwWithCompany(
-            {
-              'model': 'stock.picking',
-              'method': 'button_validate',
-              'args': [
-                [pickingId],
-              ],
-              'kwargs': {},
-            },
-            companyId: pickingCompanyId,
-            allowedCompanyIds: singleAllowed,
-          );
-        }
-      }
-
-      _isLoading = false;
-      notifyListeners();
-    } catch (e) {
-      _error =
-          'Failed to confirm transfer: ${OdooErrorMapper.toUserMessage(e)}';
-      _isLoading = false;
-      notifyListeners();
-      rethrow;
-    }
-  }
-
   void clearError() {
     _error = null;
     notifyListeners();
   }
 
+  /// Loads the first page of transfers and their total count.
+  ///
+  /// With [updateFilters] the given search and dates replace the current ones,
+  /// and so do [states] unless null; without it the current filters are kept.
+  /// Does nothing while a load is running, unless [forceRefresh] is set.
   Future<void> fetchTransfers({
     String? searchQuery,
     List<String>? states,
@@ -488,16 +411,19 @@ class TransferProvider extends ChangeNotifier {
       _endDate = endDate;
     }
 
+    final seq = ++_listSeq;
     _isLoading = true;
     _error = null;
     _currentPage = 0;
     notifyListeners();
 
     try {
-      final hasInternal = await _service.hasInternalOperationType();
-      if (!hasInternal) {
+      final operationTypeIssue = await _service
+          .checkInternalOperationTypeStatus();
+      if (seq != _listSeq) return;
+      if (operationTypeIssue != null) {
         _isLoading = false;
-        _error = 'Please enable Storage Locations in Inventory settings.';
+        _error = operationTypeIssue;
         notifyListeners();
         return;
       }
@@ -518,15 +444,20 @@ class TransferProvider extends ChangeNotifier {
         endDate: _endDate,
       );
 
+      if (seq != _listSeq) return;
       _transfers = transfers;
       _totalCount = count;
       _currentPage = 0;
     } catch (e) {
+      if (seq != _listSeq) return;
       _error = 'Failed to fetch transfers: ${OdooErrorMapper.toUserMessage(e)}';
     } finally {
-      _isLoading = false;
-      _hasLoadedOnce = true;
-      notifyListeners();
+      // An older fetch must not end the loading of a newer one.
+      if (seq == _listSeq) {
+        _isLoading = false;
+        _hasLoadedOnce = true;
+        notifyListeners();
+      }
     }
   }
 
@@ -542,7 +473,9 @@ class TransferProvider extends ChangeNotifier {
     await _fetchSpecificPage();
   }
 
+  /// Loads the page at [_currentPage] under the current filters.
   Future<void> _fetchSpecificPage() async {
+    final seq = ++_listSeq;
     _isLoading = true;
     _transfers = [];
     _error = null;
@@ -558,16 +491,21 @@ class TransferProvider extends ChangeNotifier {
         offset: _currentPage * _pageSize,
       );
 
+      if (seq != _listSeq) return;
       _transfers = transfers;
     } catch (e) {
-      _error = 'Failed to fetch transfers: $e';
+      if (seq != _listSeq) return;
+      _error = 'Failed to fetch transfers: ${OdooErrorMapper.toUserMessage(e)}';
     } finally {
-      _isLoading = false;
-      _hasLoadedOnce = true;
-      notifyListeners();
+      if (seq == _listSeq) {
+        _isLoading = false;
+        _hasLoadedOnce = true;
+        notifyListeners();
+      }
     }
   }
 
+  /// Appends the next page to [transfers].
   Future<void> loadMoreTransfers() async {
     if (_isLoading || _transfers.length >= _totalCount) return;
 
@@ -596,9 +534,13 @@ class TransferProvider extends ChangeNotifier {
     }
   }
 
+  /// Loads the groups of the current grouping with their counts.
+  ///
+  /// Groups that were already loaded are loaded again under the new counts.
   Future<void> fetchGroupSummary() async {
     if (_selectedGroupBy == null) return;
 
+    final seq = ++_groupSeq;
     try {
       final summary = await _service.fetchGroupSummary(
         groupByField: _selectedGroupBy!,
@@ -608,70 +550,122 @@ class TransferProvider extends ChangeNotifier {
         endDate: _endDate,
       );
 
-      _groupSummary = summary;
+      // Overtaken by a newer search or filter, or the grouping was removed.
+      if (seq != _groupSeq) return;
+
+      final reopen = _loadedGroups.keys
+          .where((key) => summary.any((g) => g.label == key))
+          .toList();
+      _groupSummary = {for (final g in summary) g.label: g.count};
+      _groupDomains
+        ..clear()
+        ..addAll({for (final g in summary) g.label: g.domain});
       _loadedGroups.clear();
       notifyListeners();
+      for (final groupKey in reopen) {
+        await loadGroupTransfers(groupKey);
+      }
     } catch (e) {
+      if (seq != _groupSeq) return;
       _error =
           'Failed to fetch group summary: ${OdooErrorMapper.toUserMessage(e)}';
       notifyListeners();
     }
   }
 
+  /// Loads the first transfers of [groupKey] by the group's own Odoo domain,
+  /// unless they are loaded already.
   Future<void> loadGroupTransfers(String groupKey) async {
     if (_loadedGroups.containsKey(groupKey)) return;
 
     try {
-      List<String>? groupStates;
-      if (_selectedGroupBy == 'state') {
-        groupStates = [groupKey];
-      }
-
+      final domain = _groupDomains[groupKey];
       final transfers = await _service.fetchTransfers(
+        domainOverride: domain,
         searchQuery: _searchQuery.isEmpty ? null : _searchQuery,
-        states: groupStates ?? _selectedStates,
+        states: _selectedStates,
         startDate: _startDate,
         endDate: _endDate,
-        limit: 100,
+        limit: _groupPageSize,
       );
 
+      // A newer summary replaced the group's domain while this loaded, so
+      // these transfers belong to the old search.
+      if (!identical(_groupDomains[groupKey], domain)) return;
       _loadedGroups[groupKey] = transfers;
       notifyListeners();
-    } catch (e) {}
+    } catch (_) {
+      // The group stays empty; opening it again tries once more.
+    }
   }
 
+  /// How many transfers a group loads at a time.
+  static const int _groupPageSize = 100;
+
+  /// Appends the next page of [groupKey]'s transfers to those it shows.
+  Future<void> loadMoreGroupTransfers(String groupKey) async {
+    final loaded = _loadedGroups[groupKey];
+    final domain = _groupDomains[groupKey];
+    if (loaded == null || domain == null) return loadGroupTransfers(groupKey);
+
+    try {
+      final more = await _service.fetchTransfers(
+        domainOverride: domain,
+        limit: _groupPageSize,
+        offset: loaded.length,
+      );
+      if (!identical(_groupDomains[groupKey], domain)) return;
+      _loadedGroups[groupKey] = [...loaded, ...more];
+      notifyListeners();
+    } catch (_) {
+      // The group keeps what it shows.
+    }
+  }
+
+  /// Sets the grouping, or removes it when [groupBy] is null. Loads nothing.
   void setGroupBy(String? groupBy) {
     _selectedGroupBy = groupBy;
+    // A summary still on its way belongs to the old grouping.
+    _groupSeq++;
     if (groupBy == null) {
       _groupSummary.clear();
+      _groupDomains.clear();
       _loadedGroups.clear();
     }
     notifyListeners();
   }
 
+  /// Clears the search, the filters and the grouping. Loads nothing.
   void clearFilters() {
     _searchQuery = '';
     _selectedStates.clear();
     _startDate = null;
     _endDate = null;
     _selectedGroupBy = null;
+    _groupSeq++;
     _groupSummary.clear();
+    _groupDomains.clear();
     _loadedGroups.clear();
     notifyListeners();
   }
 
+  /// Sets the scheduled date range to filter by. Loads nothing.
   void setDateRange(DateTime? start, DateTime? end) {
     _startDate = start;
     _endDate = end;
     notifyListeners();
   }
 
+  /// Saves the differences between [original], the transfer as it was read
+  /// from the server, and the edited values.
+  ///
+  /// Returns false and sets [error] when it fails.
   Future<bool> updateInternalTransfer({
-    required int transferId,
+    required InternalTransfer original,
     int? locationId,
     int? locationDestId,
-    String? scheduledDate,
-    List<Map<String, dynamic>>? moveLines,
+    DateTime? scheduledDate,
+    required List<Map<String, dynamic>> moveLines,
   }) async {
     try {
       _isLoading = true;
@@ -679,7 +673,7 @@ class TransferProvider extends ChangeNotifier {
       notifyListeners();
 
       final success = await _service.updateInternalTransfer(
-        transferId: transferId,
+        original: original,
         locationId: locationId,
         locationDestId: locationDestId,
         scheduledDate: scheduledDate,
@@ -697,24 +691,8 @@ class TransferProvider extends ChangeNotifier {
     }
   }
 
-  String _formatDateTimeForOdoo(String dateTimeStr) {
-    try {
-      DateTime dt = DateTime.parse(dateTimeStr);
-
-      String formatted =
-          '${dt.year.toString().padLeft(4, '0')}-'
-          '${dt.month.toString().padLeft(2, '0')}-'
-          '${dt.day.toString().padLeft(2, '0')} '
-          '${dt.hour.toString().padLeft(2, '0')}:'
-          '${dt.minute.toString().padLeft(2, '0')}:'
-          '${dt.second.toString().padLeft(2, '0')}';
-
-      return formatted;
-    } catch (e) {
-      return dateTimeStr.replaceAll('T', ' ').replaceAll(RegExp(r'\.\d+'), '');
-    }
-  }
-
+  /// Cancels a transfer and reloads the list. Sets [error] and rethrows on
+  /// failure.
   Future<bool> cancelInternalTransfer(int transferId) async {
     try {
       _isLoading = true;
@@ -736,6 +714,8 @@ class TransferProvider extends ChangeNotifier {
     }
   }
 
+  /// Reads a transfer with its moves. Returns null and sets [error] when it
+  /// fails.
   Future<InternalTransfer?> fetchTransferDetails(int transferId) async {
     try {
       _isLoading = true;
@@ -756,6 +736,8 @@ class TransferProvider extends ChangeNotifier {
     }
   }
 
+  /// Confirms a draft transfer and reloads the list. Sets [error] and rethrows
+  /// on failure.
   Future<bool> markAsTodo(int transferId) async {
     try {
       _isLoading = true;
@@ -778,6 +760,8 @@ class TransferProvider extends ChangeNotifier {
     }
   }
 
+  /// Validates a transfer for its full demand and reloads the list. Sets
+  /// [error] and rethrows on failure.
   Future<bool> validateTransfer(int transferId) async {
     try {
       _isLoading = true;
@@ -800,7 +784,11 @@ class TransferProvider extends ChangeNotifier {
     }
   }
 
+  /// Drops everything loaded, for use when the signed-in account changes.
   void resetState() {
+    // Answers still on their way belong to the state being discarded.
+    _listSeq++;
+    _groupSeq++;
     _isLoading = false;
     _error = null;
     _transfers = [];
@@ -813,6 +801,7 @@ class TransferProvider extends ChangeNotifier {
     _endDate = null;
     _selectedGroupBy = null;
     _groupSummary = {};
+    _groupDomains.clear();
     _loadedGroups.clear();
     _pickingTypes = [];
     _locations = [];

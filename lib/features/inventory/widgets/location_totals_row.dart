@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/const/app_colors.dart';
 
-/// A widget displaying the total on-hand and reserved quantities for a list of locations.
+/// The total on-hand and reserved quantity under the stock table.
 class LocationTotalsRow extends StatelessWidget {
   final bool isDark;
   final double totalOnHand;
@@ -23,8 +23,8 @@ class LocationTotalsRow extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: isDark
-              ? Colors.white.withOpacity(0.08)
-              : Colors.black.withOpacity(0.06),
+              ? Colors.white.withValues(alpha: 0.08)
+              : Colors.black.withValues(alpha: 0.06),
         ),
       ),
       child: Row(
@@ -64,6 +64,7 @@ class LocationTotalsRow extends StatelessWidget {
   }
 }
 
+/// A muted, single-line title.
 class _HeaderText extends StatelessWidget {
   final String text;
   const _HeaderText(this.text);
