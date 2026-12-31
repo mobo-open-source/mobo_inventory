@@ -2,10 +2,23 @@ import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_theme.dart';
 
+/// The kinds of [CustomSnackbar], each with its own icon and colours.
 enum SnackbarType { info, success, warning, error }
 
-/// A utility class for displaying styled snackbars for success, error, and informational messages.
+/// Shows short messages near the bottom of the screen.
+///
+/// A message is a dialog route on the root navigator, not a Material
+/// [SnackBar]. It blocks the page until it closes: after its duration, on a tap
+/// outside it, on a sideways swipe or with its close button. Close a page or
+/// dialog before showing a message, because a later `Navigator.pop` would close
+/// the message instead.
+///
+/// The context needs a [Navigator] above it. A message that cannot be shown is
+/// dropped without an error, so it never breaks the calling code.
 class CustomSnackbar {
+  /// Shows [message] under [title] for [duration].
+  ///
+  /// Does nothing when [context] is no longer mounted.
   static void show({
     required BuildContext context,
     required String title,
@@ -16,6 +29,7 @@ class CustomSnackbar {
     _showOverlaySnackbar(context, title, message, type, duration);
   }
 
+  /// Pushes the message as a dialog route and closes it after [duration].
   static void _showOverlaySnackbar(
     BuildContext context,
     String title,
@@ -31,21 +45,21 @@ class CustomSnackbar {
       bool isDark = false;
       try {
         isDark = Theme.of(context).brightness == Brightness.dark;
-      } catch (e) {}
+      } catch (e) {
+        // Without a theme the light colours are used.
+      }
 
       final colors = _getColorsForType(type, isDark);
 
       showDialog(
         context: context,
         barrierDismissible: true,
-        barrierColor: Colors.black.withOpacity(0.1),
+        barrierColor: Colors.black.withValues(alpha: 0.1),
         builder: (dialogContext) {
-          // Closes this snackbar only. `Navigator.pop` closes whatever route
-          // is on top: once the snackbar was dismissed by a tap outside it
-          // (and was still animating out), or with a route pushed above it,
-          // the timer closed the page underneath instead.
+          // Closes this snackbar only. `Navigator.pop` would close whatever
+          // route is on top, which can be the page itself.
           final route = ModalRoute.of(dialogContext);
-          void _safePop() {
+          void safePop() {
             final navigator = route?.navigator;
             if (route == null || navigator == null || !route.isActive) return;
             try {
@@ -54,11 +68,13 @@ class CustomSnackbar {
               } else {
                 navigator.removeRoute(route);
               }
-            } catch (e) {}
+            } catch (e) {
+              // The route is already gone.
+            }
           }
 
           Future.delayed(duration, () {
-            _safePop();
+            safePop();
           });
 
           return Material(
@@ -69,7 +85,7 @@ class CustomSnackbar {
                 key: UniqueKey(),
                 direction: DismissDirection.horizontal,
                 onDismissed: (direction) {
-                  _safePop();
+                  safePop();
                 },
                 child: Container(
                   margin: const EdgeInsets.only(
@@ -83,7 +99,7 @@ class CustomSnackbar {
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withOpacity(0.2),
+                        color: Colors.black.withValues(alpha: 0.2),
                         blurRadius: 8,
                         offset: const Offset(0, 2),
                       ),
@@ -140,7 +156,7 @@ class CustomSnackbar {
                         const SizedBox(width: 8),
                         GestureDetector(
                           onTap: () {
-                            _safePop();
+                            safePop();
                           },
                           child: Container(
                             padding: const EdgeInsets.all(4),
@@ -162,9 +178,12 @@ class CustomSnackbar {
           );
         },
       );
-    } catch (e) {}
+    } catch (e) {
+      // No navigator above the context: the message is dropped.
+    }
   }
 
+  /// The icon and colours for [type].
   static _SnackbarColors _getColorsForType(SnackbarType type, bool isDark) {
     switch (type) {
       case SnackbarType.info:
@@ -206,6 +225,7 @@ class CustomSnackbar {
     }
   }
 
+  /// Shows a green success message for 3 seconds.
   static void showSuccess(BuildContext context, String message) {
     show(
       context: context,
@@ -215,6 +235,7 @@ class CustomSnackbar {
     );
   }
 
+  /// Shows a red error message for 5 seconds.
   static void showError(BuildContext context, String message) {
     show(
       context: context,
@@ -225,6 +246,7 @@ class CustomSnackbar {
     );
   }
 
+  /// Shows a neutral message for 3 seconds.
   static void showInfo(BuildContext context, String message) {
     show(
       context: context,
@@ -234,6 +256,7 @@ class CustomSnackbar {
     );
   }
 
+  /// Shows an orange warning for 4 seconds.
   static void showWarning(BuildContext context, String message) {
     show(
       context: context,
@@ -244,6 +267,7 @@ class CustomSnackbar {
     );
   }
 
+  /// Tells the user that the device has no internet connection.
   static void showOffline(BuildContext context) {
     show(
       context: context,
@@ -255,6 +279,7 @@ class CustomSnackbar {
     );
   }
 
+  /// Tells the user that the Odoo server cannot be reached.
   static void showServerUnreachable(BuildContext context) {
     show(
       context: context,
@@ -266,6 +291,7 @@ class CustomSnackbar {
     );
   }
 
+  /// Shows an error message with the title "Network Error".
   static void showNetworkError(BuildContext context, String message) {
     show(
       context: context,
@@ -277,6 +303,7 @@ class CustomSnackbar {
   }
 }
 
+/// The icon and colours of one [SnackbarType].
 class _SnackbarColors {
   final IconData icon;
   final Color iconColor;

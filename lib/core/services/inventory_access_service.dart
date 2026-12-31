@@ -1,8 +1,7 @@
 import 'odoo_session_manager.dart';
 
-/// Thrown when an account being switched to (or added) cannot use this app
-/// because the server is missing the required "Inventory" module, so the
-/// caller can show the specific dialog instead of a generic failure.
+/// Thrown when an account cannot be added or switched to because its server
+/// lacks the Inventory module, so the caller can show the matching dialog.
 class InventoryModuleMissingException implements Exception {
   const InventoryModuleMissingException();
 
@@ -10,9 +9,8 @@ class InventoryModuleMissingException implements Exception {
   String toString() => InventoryAccessService.moduleMissingMessage;
 }
 
-/// Thrown when an account being switched to (or added) cannot use this app
-/// because the user is a portal user, so the caller can tell the user why
-/// instead of reporting a generic failure.
+/// Thrown when an account cannot be added or switched to because it is a portal
+/// user, so the caller can say why.
 class InventoryAccessDeniedException implements Exception {
   const InventoryAccessDeniedException(this.message);
 
@@ -22,39 +20,35 @@ class InventoryAccessDeniedException implements Exception {
   String toString() => message;
 }
 
-/// Checks whether the currently authenticated session is allowed to use this
-/// app: the `stock` module must be installed on the server, and the signed-in
-/// user must not be a portal/public user.
+/// Checks whether the signed-in user may use this app: the `stock` module must
+/// be installed on the server, and the user must not be a portal or public
+/// user.
 ///
-/// Both checks read the *current* session fresh on every call rather than
-/// caching, so an account switch is never judged against a stale answer
-/// computed for the previous account.
+/// Nothing is cached. Both checks ask the server about the current session on
+/// every call, so an account is never judged by another one's answer.
 class InventoryAccessService {
   static String? _pendingSignOutMessage;
 
-  /// Records [message] to be shown once the app lands back on the
-  /// server-setup screen after [AppEntry] signs a user out because their
-  /// already-active session failed the module/access check on resume.
+  /// Keeps [message] for the server-setup screen to show after a forced
+  /// sign-out.
   static void setPendingSignOutMessage(String message) {
     _pendingSignOutMessage = message;
   }
 
-  /// Returns the message set by [setPendingSignOutMessage], clearing it so
-  /// it is only ever shown once.
+  /// Returns the message kept by [setPendingSignOutMessage] and clears it, so
+  /// it is shown only once.
   static String? consumePendingSignOutMessage() {
     final message = _pendingSignOutMessage;
     _pendingSignOutMessage = null;
     return message;
   }
 
-  /// User-facing message for a portal-user denial, shared by every call site
-  /// so the wording never drifts between the login, add-account, switch and
-  /// resume paths.
+  /// Shown when a portal user is refused.
   static const String portalUserMessage =
       'Portal users cannot use this app. Please log in with an internal '
       'user account.';
 
-  /// User-facing message for the required module being missing.
+  /// Shown when the server lacks the Inventory module.
   static const String moduleMissingMessage =
       'The required "Inventory" module is not installed on this server. '
       'Please contact your administrator to enable it.';
@@ -62,14 +56,12 @@ class InventoryAccessService {
   /// The module every screen in this app depends on.
   static const List<String> requiredModules = ['stock'];
 
-  /// True if this app's backing module is installed on the connected server.
+  /// Whether the module this app needs is installed on the server.
   ///
-  /// A newly-added account may briefly carry a stale company scope from the
-  /// previously active account, so the company-scoped probe can report a
-  /// false negative. It is retried without company context, and an RPC
-  /// failure fails open: `ir.module.module` is not readable by portal users
-  /// at all, and a transient or permission failure must not be reported as
-  /// a missing module — the portal check that follows catches those users.
+  /// Asks without a company first and then with the current one. Returns false
+  /// only when both requests answer "not found". A failed request counts as
+  /// installed, because portal users cannot read `ir.module.module` at all, and
+  /// [isPortalUser] gives them the right message.
   Future<bool> isInventoryModuleInstalled() async {
     final domain = [
       ['name', 'in', requiredModules],
@@ -103,8 +95,6 @@ class InventoryAccessService {
       }
     }
 
-    // Only a clean "not found" from every probe counts as missing: a probe
-    // that could not be answered must not be mistaken for an absent module.
     if (sawRpcFailure) {
       return true;
     }
@@ -112,12 +102,13 @@ class InventoryAccessService {
     return false;
   }
 
-  /// True when the current user is a portal/public user (`res.users.share`)
-  /// and must be refused.
+  /// Whether the current user is a portal or public user (`res.users.share`).
   ///
-  /// `share` is a stored field in `SELF_READABLE_FIELDS` on Odoo 17, 18 and
-  /// 19, so a portal user can read it on their own record — checking it
-  /// directly is reliable on every version, unlike a group lookup.
+  /// Users may always read `share` on their own record in Odoo 17 to 19
+  /// (`SELF_READABLE_FIELDS`), so it is reliable where a group lookup is not.
+  ///
+  /// Returns false when the request fails, so that a passing error never locks
+  /// a user out. The check runs again on every login, switch and resume.
   Future<bool> isPortalUser() async {
     try {
       final session = await OdooSessionManager.getCurrentSession();
@@ -141,9 +132,6 @@ class InventoryAccessService {
       }
       return false;
     } catch (_) {
-      // Fail open: never lock a user out over a transient RPC failure. A
-      // genuine denial is re-checked on every login/switch/resume, so it
-      // cannot be permanently bypassed by one flaky request.
       return false;
     }
   }

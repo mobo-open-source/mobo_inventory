@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobo_inv_app/core/odoo/odoo_search_filters.dart';
 import 'package:mobo_inv_app/features/inventory/models/inventory_product.dart';
 import 'package:mobo_inv_app/features/inventory/pages/inventory_products_list_screen.dart';
 import 'package:mobo_inv_app/shared/widgets/search/mobo_search_filter_bar.dart';
@@ -56,7 +57,6 @@ void main() {
     ).thenAnswer((invocation) async {
       applied = invocation.namedArguments[#searchQuery] as String? ?? applied;
     });
-    when(() => provider.fetchCategories()).thenAnswer((_) async {});
     when(() => provider.fetchGroupByOptions()).thenAnswer((_) async {});
     when(() => provider.fetchGroupSummary()).thenAnswer((_) async {});
     when(() => provider.loadGroupProducts(any())).thenAnswer((_) async {});
@@ -64,20 +64,17 @@ void main() {
     when(() => provider.canGoToPreviousPage).thenReturn(false);
     when(() => provider.canGoToNextPage).thenReturn(false);
     when(() => provider.getPaginationText()).thenReturn('1-3/3');
-
-    when(() => provider.selectedCategories).thenReturn([]);
-    when(() => provider.inStockOnly).thenReturn(null);
-    when(() => provider.productType).thenReturn(null);
     when(() => provider.isStorable).thenReturn(null);
-    when(() => provider.availableInPos).thenReturn(null);
-    when(() => provider.saleOk).thenReturn(null);
-    when(() => provider.purchaseOk).thenReturn(null);
     when(() => provider.hasActivityException).thenReturn(null);
-    when(() => provider.isActive).thenReturn(true);
+    when(() => provider.activeFilters).thenReturn(const {});
+    when(() => provider.searchFilters).thenReturn(OdooSearchFilters.empty);
     when(() => provider.hasNegativeStock).thenReturn(null);
 
     when(() => provider.selectedGroupBy).thenReturn(null);
     when(() => provider.isGrouped).thenReturn(false);
+    when(() => provider.isLoadingGroups).thenReturn(false);
+    when(() => provider.groupError).thenReturn(null);
+    when(() => provider.hasGroupFailed(any())).thenReturn(false);
     when(() => provider.groupSummary).thenReturn({});
     when(() => provider.loadedGroups).thenReturn({});
   });
@@ -107,9 +104,11 @@ void main() {
   }
 
   // The "x" of the search field.
+  // Voice search and barcode scan sit in the field too, so the clear button
+  // is picked out by its tooltip.
   final clearButton = find.descendant(
     of: find.byType(MoboSearchFilterBar),
-    matching: find.byType(IconButton),
+    matching: find.byTooltip('Clear search'),
   );
 
   group('search while grouped', () {

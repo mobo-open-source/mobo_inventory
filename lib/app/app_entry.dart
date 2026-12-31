@@ -14,7 +14,10 @@ import '../core/services/inventory_access_service.dart';
 import '../core/utils/module_missing_dialog.dart';
 import '../core/routing/app_routes.dart';
 
+/// Decides where a launch lands: login, Get Started, the app lock or the
+/// Dashboard.
 class AppEntry extends StatefulWidget {
+  /// True when the app lock has just been passed, so it is not asked for again.
   final bool skipBiometric;
 
   const AppEntry({super.key, this.skipBiometric = false});
@@ -23,6 +26,7 @@ class AppEntry extends StatefulWidget {
   State<AppEntry> createState() => _AppEntryState();
 }
 
+/// Runs the launch checks once the session service is ready.
 class _AppEntryState extends State<AppEntry> {
   Future<Map<String, dynamic>>? _postLoginFuture;
   bool _moduleDialogShown = false;
@@ -38,6 +42,11 @@ class _AppEntryState extends State<AppEntry> {
     });
   }
 
+  /// Validates the stored session and reads the launch flags.
+  ///
+  /// Signs the account out when its database has expired, the Inventory module
+  /// is missing or the user is a portal user. Every check fails open on RPC
+  /// errors, so being offline never signs anyone out.
   Future<Map<String, dynamic>> _checkInitialStatus() async {
     final prefs = await SharedPreferences.getInstance();
     final hasSeenGetStarted = prefs.getBool('hasSeenGetStarted') ?? false;
@@ -46,20 +55,21 @@ class _AppEntryState extends State<AppEntry> {
     bool sessionValid = await OdooSessionManager.isSessionValid();
     bool moduleMissingOnResume = false;
 
-    // A session signed in before its database expired is dropped on the
-    // next launch, the same way as a failed module/access check below. Fails
-    // open on RPC errors, so being offline never signs anyone out.
     if (sessionValid && await DatabaseExpiry.isCurrentSessionExpired()) {
       await OdooSessionManager.logout();
       sessionValid = false;
       InventoryAccessService.setPendingSignOutMessage(DatabaseExpiry.message);
     }
 
+    // The expiry check is the first request of the launch. If the server had
+    // ended the session, that request has already signed the account out.
+    if (sessionValid && !await OdooSessionManager.isSessionValid()) {
+      sessionValid = false;
+    }
+
     if (sessionValid) {
-      // Re-validated on every launch, not only at login time: an admin may
-      // have uninstalled Inventory or turned this user into a portal user
-      // while the session was still active on the device. Both checks fail
-      // open on RPC errors, so being offline never signs anyone out.
+      // Checked on every launch: Inventory may have been uninstalled, or the
+      // user turned into a portal user, since the last sign-in.
       final accessService = InventoryAccessService();
       final inventoryInstalled = await accessService
           .isInventoryModuleInstalled();
@@ -68,10 +78,8 @@ class _AppEntryState extends State<AppEntry> {
           : false;
 
       if (!inventoryInstalled || isPortalUser) {
-        // Undone right here rather than left for a dialog button to do
-        // later — otherwise `isLoggedIn` stays true in prefs and every
-        // subsequent app start re-hits the same failure forever. Only the
-        // active session is dropped; the saved account list is kept.
+        // Signed out here rather than by the dialog's button, or every later
+        // launch would fail the same way. The saved account list is kept.
         await OdooSessionManager.logout();
         sessionValid = false;
         if (!inventoryInstalled) {
@@ -119,10 +127,8 @@ class _AppEntryState extends State<AppEntry> {
         final moduleMissingOnResume =
             snapshot.data!['moduleMissingOnResume'] as bool? ?? false;
 
-        // The account was already signed out in `_checkInitialStatus` — this
-        // dialog is only a notification, so its button just closes it.
-        // Checked before the no-session branch below, which would otherwise
-        // return the login screen without ever saying why.
+        // The account is already signed out; the dialog only says why. Checked
+        // before the no-session branch, which shows the login screen silently.
         if (moduleMissingOnResume) {
           if (!_moduleDialogShown) {
             _moduleDialogShown = true;

@@ -10,11 +10,13 @@ import '../routing/app_routes.dart';
 import '../services/haptics_service.dart';
 import '../theme/app_theme.dart';
 
+/// Asks for confirmation and logs the user out.
 class LogoutViewModel extends ChangeNotifier {
-  // One logout at a time: a double tap on "Log Out" used to run the whole
-  // sequence twice, stacking two loading dialogs.
+  /// Whether a logout is running. Only one may run at a time, so a double tap
+  /// on "Log Out" cannot stack two loading dialogs.
   static bool _inProgress = false;
 
+  /// Shows the confirmation dialog on [context] and logs out when accepted.
   Future<void> confirmLogout(BuildContext context) async {
     if (_inProgress) return;
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -62,7 +64,7 @@ class LogoutViewModel extends ChangeNotifier {
                         borderRadius: BorderRadius.circular(12),
                       ),
                       side: BorderSide(
-                        color: Theme.of(context).primaryColor, // Outline color
+                        color: Theme.of(context).primaryColor,
                         width: 1.5,
                       ),
                     ),
@@ -118,11 +120,11 @@ class LogoutViewModel extends ChangeNotifier {
     }
   }
 
-  /// Everything after the confirmation goes through the root navigator, not
-  /// the Profile screen's [context]: clearing the session resets every
-  /// provider, which rebuilds (and can unmount) that screen mid-logout. The
-  /// old code then skipped the navigation and left the user on a Profile
-  /// screen with no account behind it.
+  /// Logs out behind a loading dialog and opens the app's first screen.
+  ///
+  /// Everything here must go through the root navigator, not [context].
+  /// Clearing the session resets every provider, which can unmount the screen
+  /// behind [context] before the navigation runs.
   Future<void> _performLogout(BuildContext context) async {
     final sessionService = context.read<SessionService>();
     final reduceMotion = context.read<SettingsProvider>().reduceMotion;
@@ -136,9 +138,7 @@ class LogoutViewModel extends ChangeNotifier {
       builder: (ctx) {
         dialogContext = ctx;
         final isDark = Theme.of(context).brightness == Brightness.dark;
-        final color = isDark
-            ? Colors.white
-            : Theme.of(context).colorScheme.primary;
+        final color = Theme.of(context).colorScheme.primary;
         return PopScope(
           canPop: false,
           child: Dialog(
@@ -203,21 +203,18 @@ class LogoutViewModel extends ChangeNotifier {
       },
     );
 
-    // Brief pause so the dialog is seen rather than flashing.
+    // Keeps the dialog visible long enough to be read.
     await Future.delayed(const Duration(milliseconds: 600));
 
     try {
       await sessionService.logout();
     } finally {
-      // Close the loading dialog whatever happened; the session is cleared
-      // in `logout()`'s own `finally`, so signing out always completes.
       final dc = dialogContext;
       if (dc != null && dc.mounted) Navigator.of(dc).pop();
     }
 
-    // `go` replaces the whole stack (Profile, the shell and anything pushed
-    // on it), so Back cannot return to a screen of the signed-out account.
-    // The app entry then shows the login screen, or Get Started when needed.
+    // `go` replaces the whole stack, so Back cannot return to a screen of the
+    // signed-out account.
     final navContext = AppRouter.rootNavigatorKey.currentContext;
     if (navContext == null || !navContext.mounted) return;
     navContext.goNamed(AppRoutes.app);

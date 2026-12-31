@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
+import '../../../core/odoo/odoo_datetime.dart';
 import '../../../core/theme/app_theme.dart';
 import '../models/transfer_model.dart';
 import '../utils/transfer_state_helper.dart';
 
-/// A list tile widget representing a single stock transfer in a list.
+/// A card showing one transfer's name, status, route and scheduled date.
 class TransferListTile extends StatelessWidget {
   final InternalTransfer transfer;
   final bool isDark;
@@ -39,7 +40,7 @@ class TransferListTile extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w600,
-                      color: isDark ? Colors.white : theme.primaryColor,
+                      color: theme.primaryColor,
                       letterSpacing: -0.1,
                     ),
                   ),
@@ -90,7 +91,7 @@ class TransferListTile extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Date: ${transfer.scheduledDate!}',
+                    'Date: ${displayOdooDateTime(transfer.scheduledDate) ?? 'Not set'}',
                     style: TextStyle(
                       fontSize: 13,
                       color: isDark ? Colors.grey[400] : Colors.grey[600],

@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:hugeicons/hugeicons.dart';
 import '../../../shared/widgets/loaders/loading_widget.dart';
 import '../../../shared/widgets/loaders/list_shimmer.dart';
+import '../../../core/exceptions/odoo_error_mapper.dart';
 import '../../../core/services/error_manager.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:provider/provider.dart';
@@ -22,24 +22,31 @@ import '../../../shared/widgets/search/mobo_search_filter_bar.dart';
 import '../../../shared/widgets/filters/premium_filter_bottom_sheet.dart';
 import '../../../shared/widgets/snackbars/custom_snackbar.dart';
 import '../../adjustment/providers/adjustment_provider.dart';
-import '../../adjustment/widgets/adjustmentDialogWidget.dart';
+import '../../adjustment/widgets/adjustment_dialog_widget.dart';
 import '../../adjustment/models/inventory_adjustment_model.dart';
 import '../../adjustment/services/adjustment_service.dart';
 import '../../../shared/widgets/layout/collapsible_header_layout.dart';
 import '../models/inventory_product.dart';
+import '../services/inventory_product_service.dart';
 import '../widgets/adjustment_picker_sheet.dart';
 import '../widgets/create_adjustment_dialog.dart';
 import '../widgets/inventory_product_kanban_card.dart';
+import '../widgets/variant_picker_sheet.dart';
 import '../utils/inventory_access.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/routing/app_routes.dart';
+import '../../../core/routing/refresh_on_tab_enter.dart';
+import '../../../core/services/access_rights_service.dart';
 import '../../../core/utils/debouncer.dart';
 import '../../../core/services/haptics_service.dart';
+import '../../../shared/widgets/cards/group_section_card.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../core/theme/app_theme.dart';
 
-/// Screen displaying a searchable and filterable list of inventory products.
+/// The Inventory tab: the product list with search, filters and grouping.
+///
+/// Shows the products as a list or as kanban cards.
 class InventoryProductsListScreen extends StatefulWidget {
   const InventoryProductsListScreen({super.key});
 
@@ -48,12 +55,13 @@ class InventoryProductsListScreen extends StatefulWidget {
       _InventoryProductsListScreenState();
 }
 
+/// Holds the search field, voice search, view mode and open groups.
 class _InventoryProductsListScreenState
-    extends State<InventoryProductsListScreen> {
+    extends State<InventoryProductsListScreen>
+    with RefreshOnTabEnter {
   final TextEditingController _searchController = TextEditingController();
-  // No ScrollController on the product lists: on a short (landscape) screen
-  // the header scrolls away with the list through NestedScrollView, which
-  // only works if the list picks up its PrimaryScrollController.
+  // The product lists must not get a ScrollController: on a short screen the
+  // header scrolls away through NestedScrollView, which needs the primary one.
   final Debouncer _searchDebouncer = Debouncer(milliseconds: 500);
 
   final stt.SpeechToText _speech = stt.SpeechToText();
@@ -61,15 +69,19 @@ class _InventoryProductsListScreenState
   String _voiceInput = '';
   bool _isListeningDialogShown = false;
   Timer? _listeningTimeoutTimer;
+
+  /// Rebuilds the listening dialog with the words heard so far.
   VoidCallback? _updateDialogCallback;
   bool _isProcessingSpeech = false;
 
   bool _isScanning = false;
 
-  /// Decoded `image_128` per product id, with the base64 it came from so an
-  /// image changed in the product form is decoded afresh.
+  /// Decoded product images by [InventoryProduct.listId].
+  ///
+  /// Each keeps the base64 it came from, so a changed image is decoded again.
   final Map<int, ({String source, Uint8List bytes})> _imageCache = {};
 
+  /// Whether each group is open, by group label.
   final Map<String, bool> _expandedGroups = {};
   bool _allGroupsExpanded = false;
 
@@ -78,14 +90,22 @@ class _InventoryProductsListScreenState
 
   static const String _viewModePrefKey = 'inventory_products_view_mode';
 
-  /// Kanban (grid of cards) rather than list view.
+  /// Whether products show as kanban cards rather than as a list.
   bool _isKanban = false;
 
-  /// Clearance below the last item so the create button never covers it.
-  static const double _fabClearance = 96;
-
-  /// The user's access rights, read at the top of each build.
+  /// The user's access rights, refreshed on each build.
   late InventoryAccess _access;
+
+  @override
+  int get tabBranch => AccessRightsService.inventoryBranch;
+
+  /// Reloads the list and its groups, keeping the search and filters.
+  @override
+  Future<void> onTabEntered() async {
+    final provider = context.read<InventoryProductProvider>();
+    await provider.fetchProducts();
+    if (provider.selectedGroupBy != null) await provider.fetchGroupSummary();
+  }
 
   @override
   void initState() {
@@ -99,16 +119,15 @@ class _InventoryProductsListScreenState
     });
   }
 
+  /// Loads the products and group-by options that aren't there yet.
   void _fetchData(InventoryProductProvider provider) {
-    if (provider.products.isEmpty) {
-      provider.fetchProducts();
-      provider.fetchCategories();
-    }
+    if (provider.products.isEmpty) provider.fetchProducts();
     if (provider.groupByOptions.isEmpty) {
       provider.fetchGroupByOptions();
     }
   }
 
+  /// Restores the view the user chose last.
   Future<void> _restoreViewMode() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -117,10 +136,11 @@ class _InventoryProductsListScreenState
         setState(() => _isKanban = isKanban);
       }
     } catch (_) {
-      // No stored preference: stay on the list view.
+      // Unreadable: stay on the list view.
     }
   }
 
+  /// Switches between list and kanban, and remembers the choice.
   Future<void> _setViewMode(bool isKanban) async {
     if (isKanban == _isKanban) return;
     HapticsService.light();
@@ -139,21 +159,54 @@ class _InventoryProductsListScreenState
     super.dispose();
   }
 
-  Future<void> _openProductDetail(int productId) async {
+  /// The variant an action on [product]'s row applies to.
+  ///
+  /// Rows are templates. With several variants, or none active (an archived
+  /// template), the user picks one. Null when dismissed or not found.
+  Future<InventoryProduct?> _pickVariant(InventoryProduct product) async {
+    final templateId = product.templateId;
+    if (templateId == null || product.hasSingleVariant) return product;
+
+    List<InventoryProduct> variants;
+    try {
+      variants = await InventoryProductService.fetchVariants(templateId);
+    } catch (e) {
+      if (mounted) {
+        CustomSnackbar.showError(context, 'Could not load the variants: $e');
+      }
+      return null;
+    }
+    if (!mounted) return null;
+    if (variants.isEmpty) {
+      CustomSnackbar.showError(context, 'This product has no variants');
+      return null;
+    }
+    if (variants.length == 1) return variants.first;
+    return VariantPickerSheet.show(context, variants: variants);
+  }
+
+  /// Opens the product's details and reloads the list if it was changed there.
+  Future<void> _openProductDetail(InventoryProduct product) async {
+    final variant = await _pickVariant(product);
+    if (variant == null || !mounted) return;
     final updated = await context.pushNamed<bool>(
       AppRoutes.inventoryProductDetail,
-      extra: {'productId': productId},
+      extra: {'productId': variant.id},
     );
     if (updated == true && mounted) await _reloadAfterChange();
   }
 
-  void _openViewStock(InventoryProduct product) {
+  /// Opens the stock per location of the product.
+  Future<void> _openViewStock(InventoryProduct product) async {
+    final variant = await _pickVariant(product);
+    if (variant == null || !mounted) return;
     context.pushNamed(
       AppRoutes.viewStock,
-      extra: {'productId': product.id, 'productName': product.displayname},
+      extra: {'productId': variant.id, 'productName': variant.displayname},
     );
   }
 
+  /// Opens the create form and reloads the list once a product is created.
   Future<void> _openCreateProduct() async {
     final created = await context.pushNamed<bool>(
       AppRoutes.inventoryProductEdit,
@@ -164,35 +217,32 @@ class _InventoryProductsListScreenState
     await _reloadAfterChange();
   }
 
-  /// Reloads the list (and the group counts, when grouped) keeping the
-  /// current search and filters.
+  /// Reloads the list and its groups, keeping the search and filters.
   Future<void> _reloadAfterChange() async {
     final provider = context.read<InventoryProductProvider>();
     await provider.fetchProducts(forceRefresh: true);
     if (provider.selectedGroupBy != null) await provider.fetchGroupSummary();
   }
 
+  /// Searches half a second after the last change to the search field.
   void _onSearchChanged() {
     _searchDebouncer.run(() {
       if (mounted) _search();
     });
   }
 
-  /// Searches for what the field holds, under the filters already applied.
+  /// Searches for the text in the field, under the filters already applied.
+  ///
   /// Typing, the clear button, voice and the barcode scan all end up here.
   void _search() {
     final provider = context.read<InventoryProductProvider>();
     final query = _searchController.text.trim();
-    // The field also notifies on a cursor move or a focus change; only a
-    // different text is a new search (and a reload of the list).
+    // The field also notifies on a cursor move or a focus change.
     if (query == provider.searchQuery) return;
 
-    // Forced, so a search typed while another is still loading is not
-    // dropped — which left the list on the old search with the field cleared.
+    // Forced, or a search typed while another is loading would be dropped.
     provider.fetchProducts(searchQuery: query, forceRefresh: true);
-    // A grouped list shows its groups, not `products`: their counts and
-    // records are searched too, or clearing the search would leave them on
-    // the old result.
+    // A grouped list shows its groups, not `products`, so search those too.
     if (provider.selectedGroupBy != null) provider.fetchGroupSummary();
     HapticsService.light();
   }
@@ -206,12 +256,28 @@ class _InventoryProductsListScreenState
     provider.fetchProducts(searchQuery: '', forceRefresh: true);
   }
 
+  /// Reloads the list, with Odoo's default filter when none is active.
+  ///
+  /// Reloading the page in Odoo does the same.
   Future<void> _onRefresh() async {
-    final provider = context.read<InventoryProductProvider>();
-    await provider.fetchProducts(forceRefresh: true);
+    context.read<InventoryProductProvider>().restoreDefaultFilters();
+    await _reload();
   }
 
-  Future<void> _openAdjustmentForProduct(dynamic product) async {
+  /// Reloads the list, and the groups when it is grouped.
+  Future<void> _reload() async {
+    final provider = context.read<InventoryProductProvider>();
+    await provider.fetchProducts(forceRefresh: true);
+    if (provider.selectedGroupBy != null) await provider.fetchGroupSummary();
+  }
+
+  /// Counts the stock of [row]'s product.
+  ///
+  /// Opens its stock line, lets the user pick one when there are several, or
+  /// creates one when there is none.
+  Future<void> _openAdjustmentForProduct(InventoryProduct row) async {
+    final product = await _pickVariant(row);
+    if (product == null || !mounted) return;
     final theme = Theme.of(context);
 
     showDialog(
@@ -223,9 +289,7 @@ class _InventoryProductsListScreenState
     );
 
     final adjProvider = AdjustmentProvider();
-    final productName = (product.displayname ?? product.name ?? '').toString();
     await adjProvider.fetchAdjustments(
-      searchQuery: productName,
       productId: product.id,
       updateFilters: true,
     );
@@ -233,34 +297,59 @@ class _InventoryProductsListScreenState
     if (mounted) Navigator.of(context, rootNavigator: true).pop();
     if (!mounted) return;
 
+    // Not taken for a product without stock: that would create a second line.
+    final loadError = adjProvider.error;
+    if (loadError != null) {
+      CustomSnackbar.showError(context, loadError);
+      return;
+    }
+
     if (adjProvider.adjustments.isEmpty) {
       final svc = AdjustmentService();
 
-      final locations = await svc.fetchLocations();
-      if (!mounted) return;
-      if (locations.isEmpty) {
+      final List<Map<String, dynamic>> locations;
+      try {
+        locations = await svc.fetchLocations();
+      } catch (e) {
         if (mounted) {
-          CustomSnackbar.showError(context, 'No internal locations available');
+          CustomSnackbar.showError(context, OdooErrorMapper.toUserMessage(e));
         }
         return;
       }
+      if (!mounted) return;
+      if (locations.isEmpty) {
+        CustomSnackbar.showError(context, 'No internal locations available');
+        return;
+      }
 
+      // Saves while the dialog is open, so its button can show progress. The
+      // outcome is reported once the dialog has closed.
+      int? createdId;
+      Object? saveError;
       final adjustment = await CreateAdjustmentDialog.show(
         context,
         locations: locations,
+        onSubmit: (result) async {
+          try {
+            createdId = await svc.createInventoryLine(
+              productId: product.id,
+              locationId: result.locationId,
+              countedQuantity: result.countedQuantity,
+            );
+            // Otherwise the count is left for a stock manager to apply.
+            if (createdId != null && result.apply) {
+              await svc.applyAdjustment(createdId!);
+            }
+          } catch (e) {
+            saveError = e;
+          }
+        },
       );
       if (adjustment != null) {
         final countedQty = adjustment.countedQuantity;
         try {
-          final createdId = await svc.createInventoryLine(
-            productId: product.id,
-            locationId: adjustment.locationId,
-            countedQuantity: countedQty,
-          );
+          if (saveError != null) throw saveError!;
           if (createdId != null) {
-            // Without the right to apply, the count is recorded for a stock
-            // manager to apply.
-            if (adjustment.apply) await svc.applyAdjustment(createdId);
             if (mounted) {
               CustomSnackbar.showSuccess(
                 context,
@@ -271,22 +360,20 @@ class _InventoryProductsListScreenState
               HapticsService.success();
             }
           } else {
-            if (mounted)
+            if (mounted) {
               CustomSnackbar.showError(
                 context,
                 'Failed to create inventory line',
               );
+            }
           }
         } catch (e) {
-          if (mounted)
-            CustomSnackbar.showError(context, 'Error applying inventory: $e');
+          if (mounted) {
+            CustomSnackbar.showError(context, OdooErrorMapper.toUserMessage(e));
+          }
           HapticsService.error();
         }
-        if (mounted) {
-          await context.read<InventoryProductProvider>().fetchProducts(
-            forceRefresh: true,
-          );
-        }
+        if (mounted) await _reload();
       }
       return;
     }
@@ -309,16 +396,14 @@ class _InventoryProductsListScreenState
         adjustments: adjProvider.adjustments,
       );
 
-      if (selected != null) {
-        await openDialog(selected);
-      }
+      if (selected == null || !mounted) return;
+      await openDialog(selected);
     }
 
-    await context.read<InventoryProductProvider>().fetchProducts(
-      forceRefresh: true,
-    );
+    if (mounted) await _reload();
   }
 
+  /// Starts voice search, or stops it when it is already listening.
   Future<void> _listen() async {
     if (_isProcessingSpeech) return;
 
@@ -370,6 +455,7 @@ class _InventoryProductsListScreenState
           }
         }
 
+        if (!mounted) return;
         setState(() {
           _isListening = true;
         });
@@ -378,7 +464,8 @@ class _InventoryProductsListScreenState
 
         await _speech.listen(
           onResult: (result) {
-            if (!mounted) return;
+            // Words that still arrive after Cancel are dropped.
+            if (!mounted || !_isListening) return;
             setState(() {
               _voiceInput = result.recognizedWords;
               _searchController.text = _voiceInput;
@@ -410,6 +497,7 @@ class _InventoryProductsListScreenState
         );
       } else {
         await _speech.stop();
+        if (!mounted) return;
         setState(() {
           _isListening = false;
           _isProcessingSpeech = false;
@@ -423,6 +511,7 @@ class _InventoryProductsListScreenState
     }
   }
 
+  /// Shows the words heard so far while voice search is listening.
   void _showListeningDialog() {
     if (_isListeningDialogShown) return;
     _isListeningDialogShown = true;
@@ -457,7 +546,7 @@ class _InventoryProductsListScreenState
                   width: 48,
                   height: 48,
                   child: LoadingWidget(
-                    color: isDark ? Colors.white : primaryColor,
+                    color: primaryColor,
                     size: 48,
                     variant: LoadingVariant.staggeredDots,
                   ),
@@ -476,7 +565,7 @@ class _InventoryProductsListScreenState
             actions: [
               TextButton(
                 onPressed: () {
-                  _speech.stop();
+                  _speech.cancel();
                   setState(() {
                     _isListening = false;
                     _isProcessingSpeech = false;
@@ -494,6 +583,7 @@ class _InventoryProductsListScreenState
     );
   }
 
+  /// Closes the listening dialog if it is open.
   void _dismissListeningDialog() {
     if (_isListeningDialogShown && mounted) {
       Navigator.of(context, rootNavigator: true).pop();
@@ -501,10 +591,11 @@ class _InventoryProductsListScreenState
     }
   }
 
+  /// Stops voice search after 15 seconds.
   void _startListeningTimeout() {
     _cancelListeningTimeout();
     _listeningTimeoutTimer = Timer(const Duration(seconds: 15), () {
-      if (_isListening) {
+      if (mounted && _isListening) {
         setState(() => _isListening = false);
         _speech.stop();
         _dismissListeningDialog();
@@ -517,6 +608,7 @@ class _InventoryProductsListScreenState
     _listeningTimeoutTimer = null;
   }
 
+  /// Scans a barcode into the search field, which starts the search.
   Future<void> _scanBarcode() async {
     final hasPermission =
         await RuntimePermissionService.requestCameraPermission(
@@ -541,68 +633,40 @@ class _InventoryProductsListScreenState
     }
   }
 
+  /// The form the filter sheet gives a title in its value keys.
   static String _snake(String s) => s.toLowerCase().replaceAll(' ', '_');
 
-  void _showFilterBottomSheet() {
+  /// The sheet's value key for the filter [label] of section [index].
+  static String _filterKey(int index, String label) =>
+      'odoo_section_${index}_${_snake(label)}';
+
+  /// Opens Filter & Group By.
+  ///
+  /// The filters are those of Odoo's Inventory › Products, read from the
+  /// server. Filters of one section are alternatives, and sections narrow each
+  /// other.
+  Future<void> _showFilterBottomSheet() async {
     final provider = context.read<InventoryProductProvider>();
+    // Loaded with the first page; waited for only if that load failed.
+    await provider.loadSearchFilters();
+    if (!mounted) return;
 
-    final categoryGroup = FilterGroup(
-      title: 'Category',
-      options: provider.categories
-          .map(
-            (cat) => FilterOption(
-              title: cat,
-              value: provider.selectedCategories.contains(cat),
-            ),
-          )
-          .toList(),
-    );
-
-    final stockStatusGroup = FilterGroup(
-      title: 'Stock Status',
-      options: [
-        FilterOption(title: 'In Stock', value: provider.inStockOnly == true),
-        FilterOption(
-          title: 'Out of Stock',
-          value: provider.inStockOnly == false,
+    final sections = provider.searchFilters.sections;
+    final filterGroups = [
+      for (final (index, section) in sections.indexed)
+        FilterGroup(
+          // Untitled, as in Odoo's own filter menu.
+          title: '',
+          id: 'odoo_section_$index',
+          options: [
+            for (final filter in section)
+              FilterOption(
+                title: filter.label,
+                value: provider.activeFilters.contains(filter.name),
+              ),
+          ],
         ),
-      ],
-    );
-
-    // The types as the server defines them: Odoo 18 has no "Storable
-    // Product" / "Consumable" types any more but Goods, Service and Combo,
-    // with storable a separate `is_storable` flag on goods.
-    final productTypeGroup = FilterGroup(
-      title: 'Product Type',
-      options: [
-        for (final entry in provider.typeOptions.entries)
-          FilterOption(
-            title: entry.value,
-            value: provider.productType == entry.key,
-          ),
-        if (provider.hasStorableField)
-          FilterOption(title: 'Storable', value: provider.isStorable == true),
-      ],
-    );
-
-    final attributesGroup = FilterGroup(
-      title: 'Product Attributes',
-      options: [
-        FilterOption(title: 'Can be Sold', value: provider.saleOk == true),
-        FilterOption(
-          title: 'Can be Purchased',
-          value: provider.purchaseOk == true,
-        ),
-        // Only with the Point of Sale app installed; filtering on it
-        // otherwise fails with "Invalid field".
-        if (provider.hasPosField)
-          FilterOption(
-            title: 'Available in POS',
-            value: provider.availableInPos == true,
-          ),
-        FilterOption(title: 'Archived', value: provider.isActive == false),
-      ],
-    );
+    ];
 
     final groupByGroup = FilterGroup(
       title: 'Group By',
@@ -619,48 +683,14 @@ class _InventoryProductsListScreenState
     PremiumFilterBottomSheet.show(
       context: context,
       title: 'Filter & Group By',
-      filterGroups: [
-        if (categoryGroup.options.isNotEmpty) categoryGroup,
-        stockStatusGroup,
-        if (productTypeGroup.options.isNotEmpty) productTypeGroup,
-        attributesGroup,
-      ],
+      filterGroups: filterGroups,
       groupByOptions: [groupByGroup],
       onApply: (values) {
-        final selectedCategories = provider.categories
-            .where((cat) => values['category_${_snake(cat)}'] == true)
-            .toList();
-
-        final inStockOnly = values['stock_status_in_stock'] == true
-            ? true
-            : (values['stock_status_out_of_stock'] == true ? false : null);
-
-        String? productType;
-        for (final entry in provider.typeOptions.entries) {
-          if (values['product_type_${_snake(entry.value)}'] == true) {
-            productType = entry.key;
-            break;
-          }
-        }
-        final isStorable =
-            provider.hasStorableField && values['product_type_storable'] == true
-            ? true
-            : null;
-
-        final saleOk = values['product_attributes_can_be_sold'] == true
-            ? true
-            : null;
-        final purchaseOk = values['product_attributes_can_be_purchased'] == true
-            ? true
-            : null;
-        final availableInPos =
-            provider.hasPosField &&
-                values['product_attributes_available_in_pos'] == true
-            ? true
-            : null;
-        final isActive = values['product_attributes_archived'] == true
-            ? false
-            : null;
+        final filters = {
+          for (final (index, section) in sections.indexed)
+            for (final filter in section)
+              if (values[_filterKey(index, filter.label)] == true) filter.name,
+        };
 
         String? groupBy;
         for (final entry in provider.groupByOptions.entries) {
@@ -671,16 +701,7 @@ class _InventoryProductsListScreenState
         }
 
         provider.setGroupBy(groupBy);
-        provider.applyFilters(
-          categories: selectedCategories,
-          inStockOnly: inStockOnly,
-          productType: productType,
-          isStorable: isStorable,
-          saleOk: saleOk,
-          purchaseOk: purchaseOk,
-          availableInPos: availableInPos,
-          isActive: isActive,
-        );
+        provider.applyFilters(filters: filters);
         if (groupBy != null) {
           provider.fetchGroupSummary();
         }
@@ -688,6 +709,9 @@ class _InventoryProductsListScreenState
     );
   }
 
+  /// Decodes an `image_128`, reusing the earlier result when it is unchanged.
+  ///
+  /// Accepts data URIs and missing padding. Null when it can't be decoded.
   Uint8List? _decodeImage(String? base64String, int productId) {
     if (base64String == null ||
         base64String.isEmpty ||
@@ -737,8 +761,7 @@ class _InventoryProductsListScreenState
 
         _access = InventoryAccess.watch(context);
         final compact = isCompactHeight(context);
-        // Only for users who may create products, and not on the full-screen
-        // error state (e.g. Inventory not installed).
+        // Not over the full-screen error state, e.g. Inventory not installed.
         final showFab =
             _access.canCreateProducts &&
             !(provider.error != null && provider.products.isEmpty);
@@ -767,9 +790,10 @@ class _InventoryProductsListScreenState
     );
   }
 
-  /// Search bar plus the filter row (active filters, group-by, view toggle,
-  /// pagination). Pinned on a normal screen; scrolls away with the list on a
-  /// short one (see [CollapsibleHeaderLayout]).
+  /// The search bar and the filter row.
+  ///
+  /// Pinned on a normal screen; scrolls away with the list on a short one (see
+  /// [CollapsibleHeaderLayout]).
   Widget _buildHeader(
     bool isDark,
     ThemeData theme,
@@ -807,7 +831,7 @@ class _InventoryProductsListScreenState
                       : Icon(
                           HugeIcons.strokeRoundedMic01,
                           key: const ValueKey('idle'),
-                          color: isDark ? Colors.white : Colors.black,
+                          color: MoboSearchFilterBar.actionIconColor(context),
                           size: 20,
                         ),
                 ),
@@ -826,7 +850,7 @@ class _InventoryProductsListScreenState
                       )
                     : Icon(
                         HugeIcons.strokeRoundedCameraAi,
-                        color: isDark ? Colors.white : Colors.black,
+                        color: MoboSearchFilterBar.actionIconColor(context),
                         size: 20,
                       ),
                 onTap: _isScanning ? null : _scanBarcode,
@@ -873,14 +897,44 @@ class _InventoryProductsListScreenState
 
   bool _hasActiveFilters(InventoryProductProvider provider) =>
       _searchController.text.trim().isNotEmpty ||
-      provider.selectedCategories.isNotEmpty ||
-      provider.inStockOnly != null ||
-      provider.productType != null ||
-      provider.isStorable == true ||
-      provider.saleOk != null ||
-      provider.purchaseOk != null ||
-      provider.availableInPos != null ||
-      provider.isActive == false;
+      provider.activeFilters.isNotEmpty ||
+      provider.hasActivityException != null ||
+      provider.hasNegativeStock != null;
+
+  /// The empty state for a search without matches, with a button to clear it.
+  Widget _buildNoResults() {
+    return EmptyState(
+      title: 'No results found',
+      subtitle: 'Try adjusting your filters or group by',
+      lottieAsset: 'assets/lotties/empty ghost.json',
+      actionLabel: 'Clear All Filters',
+      onAction: _clearAllFilters,
+    );
+  }
+
+  /// The reason a load failed, with a button to reload.
+  Widget _buildErrorState(String error) {
+    final info = ErrorManager.analyzeError(error);
+    final lottiePath = info.type == ErrorType.moduleNotInstalled
+        ? 'assets/lotties/socialv no data.json'
+        : 'assets/lotties/Error 404.json';
+
+    return RefreshIndicator(
+      onRefresh: _reload,
+      child: ListView(
+        children: [
+          const SizedBox(height: 48),
+          EmptyState(
+            title: info.title,
+            subtitle: info.message,
+            lottieAsset: lottiePath,
+            actionLabel: 'Retry',
+            onAction: _reload,
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _buildBody(
     bool isDark,
@@ -889,7 +943,8 @@ class _InventoryProductsListScreenState
     bool compact,
     bool showFab,
   ) {
-    final bottomPadding = showFab ? _fabClearance : 16.0;
+    // Keeps the create button from covering the last item.
+    final bottomPadding = showFab ? AppSpacing.fabClearance : 16.0;
 
     if ((!provider.hasLoadedOnce || provider.isLoading) &&
         provider.products.isEmpty) {
@@ -902,26 +957,7 @@ class _InventoryProductsListScreenState
     }
 
     if (provider.error != null && provider.products.isEmpty) {
-      final info = ErrorManager.analyzeError(provider.error!);
-      final lottiePath = info.type == ErrorType.moduleNotInstalled
-          ? 'assets/lotties/socialv no data.json'
-          : 'assets/lotties/Error 404.json';
-
-      return RefreshIndicator(
-        onRefresh: () => provider.fetchProducts(forceRefresh: true),
-        child: ListView(
-          children: [
-            const SizedBox(height: 48),
-            EmptyState(
-              title: info.title,
-              subtitle: info.message,
-              lottieAsset: lottiePath,
-              actionLabel: 'Retry',
-              onAction: () => provider.fetchProducts(forceRefresh: true),
-            ),
-          ],
-        ),
-      );
+      return _buildErrorState(provider.error!);
     }
 
     if (provider.products.isEmpty && provider.hasLoadedOnce) {
@@ -932,15 +968,13 @@ class _InventoryProductsListScreenState
         padding: EdgeInsets.only(bottom: bottomPadding),
         children: [
           const SizedBox(height: 48),
-          EmptyState(
-            title: 'No products found',
-            subtitle: hasActiveFilters
-                ? 'Try adjusting your filters'
-                : 'Items will appear here',
-            lottieAsset: 'assets/lotties/empty ghost.json',
-            actionLabel: hasActiveFilters ? 'Clear All Filters' : null,
-            onAction: hasActiveFilters ? _clearAllFilters : null,
-          ),
+          hasActiveFilters
+              ? _buildNoResults()
+              : const EmptyState(
+                  title: 'No products found',
+                  subtitle: 'Items will appear here',
+                  lottieAsset: 'assets/lotties/empty ghost.json',
+                ),
         ],
       );
     }
@@ -998,7 +1032,7 @@ class _InventoryProductsListScreenState
     required String name,
   }) {
     return InventoryProductListTile(
-      id: product.id.toString(),
+      id: product.listId.toString(),
       name: name,
       defaultCode: product.defaultCode,
       barcode: product.barcode,
@@ -1011,9 +1045,9 @@ class _InventoryProductsListScreenState
       totalValue: product.totalValue,
       uomName: product.uomName,
       category: product.categoryName,
-      imageBytes: _decodeImage(product.imageSmall, product.id),
+      imageBytes: _decodeImage(product.imageSmall, product.listId),
       isDark: isDark,
-      onTap: () => _openProductDetail(product.id),
+      onTap: () => _openProductDetail(product),
       onEdit: _access.canCountStock
           ? () => _openAdjustmentForProduct(product)
           : null,
@@ -1028,7 +1062,7 @@ class _InventoryProductsListScreenState
     bool compact = false,
   }) {
     return InventoryProductKanbanCard(
-      key: ValueKey('inventoryKanbanCard_${product.id}'),
+      key: ValueKey('inventoryKanbanCard_${product.listId}'),
       compact: compact,
       name: name,
       defaultCode: product.defaultCode,
@@ -1036,9 +1070,9 @@ class _InventoryProductsListScreenState
       freeQty: product.freeQty,
       listPrice: product.listPrice,
       uomName: product.uomName,
-      imageBytes: _decodeImage(product.imageSmall, product.id),
+      imageBytes: _decodeImage(product.imageSmall, product.listId),
       isDark: isDark,
-      onTap: () => _openProductDetail(product.id),
+      onTap: () => _openProductDetail(product),
       onEdit: _access.canCountStock
           ? () => _openAdjustmentForProduct(product)
           : null,
@@ -1053,7 +1087,8 @@ class _InventoryProductsListScreenState
     bool compact,
     double bottomPadding,
   ) {
-    if (provider.isLoading && provider.groupSummary.isEmpty) {
+    if ((provider.isLoading || provider.isLoadingGroups) &&
+        provider.groupSummary.isEmpty) {
       return SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         child: Padding(
@@ -1067,33 +1102,24 @@ class _InventoryProductsListScreenState
         ),
       );
     }
+    final groupError = provider.groupError;
+    if (groupError != null) return _buildErrorState(groupError);
     if (provider.groupSummary.isEmpty) {
-      final hasActiveFilters = _hasActiveFilters(provider);
-
       return ListView(
         padding: EdgeInsets.only(bottom: bottomPadding),
-        children: [
-          const SizedBox(height: 48),
-          EmptyState(
-            title: 'No groups found',
-            subtitle: hasActiveFilters ? 'Try adjusting your filters' : '',
-            lottieAsset: 'assets/lotties/empty ghost.json',
-            actionLabel: hasActiveFilters ? 'Clear All Filters' : null,
-            onAction: hasActiveFilters ? _clearAllFilters : null,
-          ),
-        ],
+        children: [const SizedBox(height: 48), _buildNoResults()],
       );
     }
 
     if (_isKanban) {
-      // Odoo's grouped kanban: a column per group, scrolled sideways.
+      // As in Odoo: a column per group, scrolled sideways.
       return MoboKanbanBoard<InventoryProduct>(
         key: ValueKey('inventoryKanbanBoard_${provider.selectedGroupBy}'),
         groups: provider.groupSummary,
         loadedGroups: provider.loadedGroups,
         onLoadGroup: provider.loadGroupProducts,
         onLoadMore: provider.loadMoreGroupProducts,
-        onRefresh: _reloadAfterChange,
+        onRefresh: _onRefresh,
         bottomPadding: bottomPadding,
         itemBuilder: (context, product) => Padding(
           padding: const EdgeInsets.only(bottom: 10),
@@ -1107,8 +1133,8 @@ class _InventoryProductsListScreenState
       );
     }
 
-    // A group the search (or a filter) dropped is no longer open: it would
-    // otherwise come back open, on a spinner that never ends.
+    // Forget groups the search dropped, or they would come back open on a
+    // spinner that never ends.
     _expandedGroups.removeWhere(
       (key, _) => !provider.groupSummary.containsKey(key),
     );
@@ -1122,12 +1148,12 @@ class _InventoryProductsListScreenState
         _expandedGroups.values.every((expanded) => expanded);
 
     final groupKeys = provider.groupSummary.keys.toList();
-    // On a short screen the "N groups / Expand All" row is the list's first
-    // item, so it scrolls away too instead of staying pinned.
+    // On a short screen the groups row is the list's first item, so it scrolls
+    // away too.
     final leading = compact ? 1 : 0;
 
     final list = RefreshIndicator(
-      onRefresh: _reloadAfterChange,
+      onRefresh: _onRefresh,
       color: theme.primaryColor,
       child: ListView.builder(
         key: const ValueKey('inventoryGroupedList'),
@@ -1170,7 +1196,7 @@ class _InventoryProductsListScreenState
     );
   }
 
-  /// "N groups" with the Expand All / Collapse All actions.
+  /// The number of groups, with Expand All and Collapse All.
   Widget _buildGroupSummaryRow(
     InventoryProductProvider provider,
     bool isDark, {
@@ -1202,8 +1228,7 @@ class _InventoryProductsListScreenState
             ),
           ),
           if (showExpand || showCollapse)
-            // Both actions show while only some groups are open; on a narrow
-            // phone they shrink to fit rather than overflow the row.
+            // Both buttons can show at once; they shrink to fit a narrow phone.
             Flexible(
               flex: 3,
               child: Align(
@@ -1258,10 +1283,10 @@ class _InventoryProductsListScreenState
     );
   }
 
-  /// The pager beside the view toggle, as Odoo shows it: ungrouped it
-  /// pages the products; a grouped list pages its groups (each group's
-  /// header carries its own count); a grouped kanban has none — each column
-  /// shows its count.
+  /// The pager beside the view toggle.
+  ///
+  /// It pages the products, or counts the groups of a grouped list. A grouped
+  /// kanban has none, since each column shows its own count.
   List<Widget> _buildPager(
     InventoryProductProvider provider,
     bool isDark,
@@ -1299,8 +1324,7 @@ class _InventoryProductsListScreenState
     ];
   }
 
-  /// "Load more" at the foot of an expanded group showing fewer products
-  /// than its count.
+  /// "Load more" at the foot of an open group that has more products.
   Widget _buildGroupLoadMore(
     InventoryProductProvider provider,
     String groupKey,
@@ -1330,19 +1354,6 @@ class _InventoryProductsListScreenState
     );
   }
 
-  IconData _getGroupIcon(String? groupByField) {
-    switch (groupByField) {
-      case 'type':
-        return Icons.inventory_2_outlined;
-      case 'categ_id':
-        return Icons.category_outlined;
-      case 'pos_categ_ids':
-        return Icons.point_of_sale_outlined;
-      default:
-        return Icons.folder_outlined;
-    }
-  }
-
   String _groupByLabel(String? groupByField) {
     switch (groupByField) {
       case 'type':
@@ -1367,16 +1378,8 @@ class _InventoryProductsListScreenState
   int _activeFilterCount(InventoryProductProvider provider) {
     int count = 0;
 
-    if (provider.selectedCategories.isNotEmpty) count++;
-    if (provider.inStockOnly != null) count++;
-    if (provider.productType != null) count++;
-
-    if (provider.isStorable == true) count++;
-    if (provider.availableInPos != null) count++;
-    if (provider.saleOk != null) count++;
-    if (provider.purchaseOk != null) count++;
+    count += provider.activeFilters.length;
     if (provider.hasActivityException != null) count++;
-    if (provider.isActive == false) count++;
     if (provider.hasNegativeStock != null) count++;
     if (_searchController.text.trim().isNotEmpty) count++;
 
@@ -1403,113 +1406,49 @@ class _InventoryProductsListScreenState
     ThemeData theme,
     InventoryProductProvider provider,
   ) {
-    return Container(
-      decoration: BoxDecoration(
-        // grey[900] in dark so the grey[850] product cards nested inside
-        // the expanded group stay visible.
-        color: isDark ? Colors.grey[900] : Colors.white,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : Colors.black.withValues(alpha: 0.06),
-        ),
-        boxShadow: AppShadows.card,
-      ),
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Column(
-        children: [
-          InkWell(
-            onTap: () async {
-              setState(() {
-                _expandedGroups[groupKey] = !isExpanded;
-                _allGroupsExpanded = _expandedGroups.values.every(
-                  (expanded) => expanded,
-                );
-              });
+    return GroupSectionCard(
+      title: groupKey,
+      subtitle: '$count ${count == 1 ? 'product' : 'products'}',
+      isExpanded: isExpanded,
+      onToggle: () async {
+        setState(() {
+          _expandedGroups[groupKey] = !isExpanded;
+          _allGroupsExpanded = _expandedGroups.values.every(
+            (expanded) => expanded,
+          );
+        });
 
-              if (!isExpanded && loadedProducts.isEmpty) {
-                await provider.loadGroupProducts(groupKey);
-              }
-            },
-            borderRadius: BorderRadius.circular(12),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: theme.primaryColor.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Icon(
-                      _getGroupIcon(provider.selectedGroupBy),
-                      color: theme.primaryColor,
-                      size: 20,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          groupKey,
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            color: isDark ? Colors.white : Colors.black87,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '$count ${count == 1 ? 'product' : 'products'}',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: isDark ? Colors.grey[400] : Colors.grey[600],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Icon(
-                    isExpanded ? Icons.expand_less : Icons.expand_more,
-                    color: isDark ? Colors.grey[400] : Colors.grey[600],
-                  ),
-                ],
-              ),
+        if (!isExpanded && loadedProducts.isEmpty) {
+          await provider.loadGroupProducts(groupKey);
+        }
+      },
+      isLoading: loadedProducts.isEmpty,
+      onRetry: provider.hasGroupFailed(groupKey)
+          ? () => provider.loadGroupProducts(groupKey)
+          : null,
+      body: Column(
+        children: [
+          for (final product in loadedProducts)
+            _buildListTile(product, isDark, name: product.displayname),
+          if (loadedProducts.isNotEmpty && loadedProducts.length < count)
+            _buildGroupLoadMore(
+              provider,
+              groupKey,
+              count - loadedProducts.length,
             ),
-          ),
-          if (isExpanded) ...[
-            const Divider(height: 1),
-            if (loadedProducts.isEmpty)
-              Padding(
-                padding: const EdgeInsets.all(24),
-                child: CircularProgressIndicator(color: theme.primaryColor),
-              )
-            else ...[
-              for (final product in loadedProducts)
-                _buildListTile(product, isDark, name: product.displayname),
-              if (loadedProducts.length < count)
-                _buildGroupLoadMore(
-                  provider,
-                  groupKey,
-                  count - loadedProducts.length,
-                ),
-            ],
-          ],
         ],
       ),
     );
   }
 }
 
+/// A full-screen scanner that pops the first barcode it reads.
 class _BarcodeScannerScreen extends StatefulWidget {
   @override
   State<_BarcodeScannerScreen> createState() => _BarcodeScannerScreenState();
 }
 
+/// Holds the camera and stops after the first barcode.
 class _BarcodeScannerScreenState extends State<_BarcodeScannerScreen> {
   MobileScannerController controller = MobileScannerController();
   bool isScanned = false;

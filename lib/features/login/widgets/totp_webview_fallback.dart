@@ -9,14 +9,16 @@ import '../services/totp_http_login_service.dart';
 /// Completes Odoo's two-factor login by driving the real login pages in an
 /// offscreen WebView.
 ///
-/// This is the fallback for servers [OdooTotpHttpClient] does not recognise —
-/// a themed login template, a proxy that answers the form requests
-/// differently, a certificate the Dart HTTP client refuses. It is slower
-/// (every step is a full page load) but it can drive whatever the server
-/// actually serves, so it is what keeps such servers working.
+/// This is the fallback for servers [OdooTotpHttpClient] does not recognise: a
+/// themed login template, or a proxy that answers the form requests differently.
+/// Every step is a full page load, so it is slower, but it can drive whatever the
+/// server serves.
 ///
-/// It is only ever built after the HTTP handshake has failed; on a standard
-/// Odoo server no WebView is created at all.
+/// The password is only ever typed into a page of [serverUrl] itself. A page of
+/// any other host, and a certificate the system does not trust, end the login.
+///
+/// It is only built after the HTTP login has failed; a standard Odoo server
+/// never needs it.
 class TotpWebViewFallback extends StatefulWidget {
   const TotpWebViewFallback({
     super.key,
@@ -32,9 +34,10 @@ class TotpWebViewFallback extends StatefulWidget {
   final TotpWebViewFallbackController controller;
 
   /// Called with the session id when the server signs the user in without
-  /// ever asking for a code — two-factor turned off for this account between
-  /// the failed RPC login and this screen. There is nothing to submit in
-  /// that case, so the screen is told directly.
+  /// asking for a code.
+  ///
+  /// That happens when two-factor was turned off for this account since the RPC
+  /// login. There is no code to submit then.
   final void Function(String sessionId) onAuthenticated;
 
   final String serverUrl;
@@ -79,26 +82,27 @@ class TotpWebViewFallbackController {
   }
 }
 
+/// Loads the login pages, fills them in and reports where the login lands.
 class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
   InAppWebViewController? _webController;
   bool _credentialsInjected = false;
 
-  /// Bumped on every completed page load, so [_submit] can tell the form it
-  /// posted from the page that came back, instead of sleeping and hoping.
+  /// Number of completed page loads, so [_submit] can tell the page that came
+  /// back from the form it posted.
   int _loadCount = 0;
 
   /// While true, [_submit] owns the outcome of the page loads coming in and
   /// [_onPageLoaded] leaves them alone.
   bool _submitting = false;
 
-  /// [TotpWebViewFallback.onAuthenticated] is a one-shot: the web client
-  /// loads several pages after a sign-in, and the screen only wants the
-  /// first.
+  /// Whether [TotpWebViewFallback.onAuthenticated] was called. The web client
+  /// loads several pages after a sign-in, and only the first one counts.
   bool _reportedAuthenticated = false;
 
-  /// The WebView is only created once any cookies left for this server are
-  /// cleared, so a device Odoo already trusts (or a leftover session) cannot
-  /// skip the TOTP challenge and be mistaken for a code that was verified.
+  /// Whether the cookies left for this server were cleared.
+  ///
+  /// The WebView must not be created before: a device Odoo trusts, or a
+  /// leftover session, would skip the code and pass for a verified one.
   bool _cookiesCleared = false;
 
   @override
@@ -115,15 +119,15 @@ class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
     super.dispose();
   }
 
+  /// Clears this server's cookies, then lets the WebView be created.
   Future<void> _clearCookies() async {
     try {
       await CookieManager.instance().deleteCookies(
         url: WebUri(widget.serverUrl),
       );
     } catch (_) {
-      // Not fatal: the session is verified against the server by the OTP
-      // screen once this flow finishes, so cookies that couldn't be cleared
-      // cannot turn into a false pass on their own.
+      // Not fatal: the OTP screen verifies the resulting session with the
+      // server.
     }
     if (!mounted) return;
     setState(() => _cookiesCleared = true);
@@ -133,8 +137,8 @@ class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
   Widget build(BuildContext context) {
     if (!_cookiesCleared) return const SizedBox.shrink();
 
-    // Kept offscreen rather than hidden with opacity: a zero-opacity
-    // full-screen WebView still sits over the form and swallows taps.
+    // Offscreen rather than transparent: a zero-opacity WebView would still sit
+    // over the form and swallow taps.
     return SizedBox(
       width: 0,
       height: 0,
@@ -144,7 +148,9 @@ class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
           height: 800,
           child: InAppWebView(
             initialUrlRequest: URLRequest(
-              url: WebUri('${widget.serverUrl}/web/login?db=${widget.database}'),
+              url: WebUri(
+                '${widget.serverUrl}/web/login?db=${widget.database}',
+              ),
             ),
             initialSettings: InAppWebViewSettings(
               javaScriptEnabled: true,
@@ -154,20 +160,14 @@ class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
                   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
                   '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
               useHybridComposition: true,
-              allowContentAccess: true,
-              allowFileAccess: true,
-              mixedContentMode: MixedContentMode.MIXED_CONTENT_ALWAYS_ALLOW,
+              allowContentAccess: false,
+              allowFileAccess: false,
+              mixedContentMode: MixedContentMode.MIXED_CONTENT_NEVER_ALLOW,
               disableDefaultErrorPage: true,
             ),
             onWebViewCreated: (controller) => _webController = controller,
-            onReceivedServerTrustAuthRequest: (controller, challenge) async {
-              return ServerTrustAuthResponse(
-                action: ServerTrustAuthResponseAction.PROCEED,
-              );
-            },
             onReceivedError: (controller, request, error) {
-              // Only the page itself: a failed image or stylesheet says
-              // nothing about whether the login can be completed.
+              // A failed image or stylesheet says nothing about the login.
               if (request.isForMainFrame != true) return;
               widget.controller._markFailed(
                 TotpHandshakeUnsupported(
@@ -185,13 +185,32 @@ class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
     );
   }
 
+  /// Whether [url] is a page of the server being signed in to, and not reached
+  /// over a less secure connection than the one the user chose.
+  bool _isOnServer(WebUri url) {
+    final server = Uri.parse(widget.serverUrl);
+    return url.host.toLowerCase() == server.host.toLowerCase() &&
+        (url.scheme == 'https' || server.scheme == 'http');
+  }
+
+  /// Moves the login on, depending on the page that has just loaded.
   Future<void> _onPageLoaded(WebUri? url) async {
-    // A submission in flight reads these loads itself, and a second reader
-    // racing it would fight over the same page.
+    if (url == null || !url.scheme.startsWith('http')) return;
+    if (!_isOnServer(url)) {
+      await _webController?.stopLoading();
+      widget.controller._markFailed(
+        const TotpHandshakeUnsupported(
+          'the login page moved to another address',
+        ),
+      );
+      return;
+    }
+
+    // [_submit] reads the page loads of its own submission.
     if (_submitting) return;
 
-    final path = url?.path ?? '';
-    final query = url?.queryParameters ?? const <String, String>{};
+    final path = url.path;
+    final query = url.queryParameters;
 
     if (path.startsWith('/web/database/selector') ||
         path.startsWith('/web/database/manager')) {
@@ -205,14 +224,20 @@ class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
     }
 
     if (path.startsWith('/web/login')) {
-      if (!_credentialsInjected) await _injectCredentials();
+      if (!_credentialsInjected) {
+        await _injectCredentials();
+      } else {
+        // Odoo shows the form again when it refuses the sign-in.
+        widget.controller._markFailed(
+          const TotpHandshakeUnsupported('the server refused the sign-in'),
+        );
+      }
       return;
     }
 
-    // Landed on the web client without the code ever being asked for, which
-    // means the password alone was enough. Report the session rather than
-    // leaving the screen waiting for a form that will never appear.
-    if (url != null && path.isNotEmpty && !_reportedAuthenticated) {
+    // On the web client without a code being asked for: the password alone was
+    // enough.
+    if (path.isNotEmpty && !_reportedAuthenticated) {
       final sessionId = await _readSessionCookie(url);
       if (sessionId != null && sessionId.isNotEmpty) {
         _reportedAuthenticated = true;
@@ -222,6 +247,8 @@ class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
     }
   }
 
+  /// Fills in the login form and submits it, or fails the controller when the
+  /// page has no such form.
   Future<void> _injectCredentials() async {
     final safeUser = jsonEncode(widget.username);
     final safePass = jsonEncode(widget.password);
@@ -262,6 +289,7 @@ class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
     }
   }
 
+  /// Picks the database on Odoo's database selector page.
   Future<void> _selectDatabase() async {
     final safeDb = jsonEncode(widget.database);
     await _webController?.evaluateJavascript(
@@ -278,8 +306,8 @@ class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
     );
   }
 
-  /// Fills the code into the real form, submits it, and waits for the page
-  /// that comes back rather than for a fixed delay.
+  /// Fills the code into the form, submits it and waits for the page that comes
+  /// back.
   Future<TotpSubmission> _submit(String code) async {
     final controller = _webController;
     if (controller == null) {
@@ -294,6 +322,7 @@ class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
     }
   }
 
+  /// Submits [code] and polls until the next page tells the outcome.
   Future<TotpSubmission> _submitAndWait(
     InAppWebViewController controller,
     String code,
@@ -331,8 +360,8 @@ class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
       );
     }
 
-    // 200ms × 75 ≈ 15s, which covers a slow server round trip plus the
-    // web client's own load without leaving the user waiting indefinitely.
+    // 200 ms × 75 ≈ 15 s: enough for a slow server plus the web client's own
+    // load.
     for (var attempt = 0; attempt < 75; attempt++) {
       await Future.delayed(const Duration(milliseconds: 200));
       if (!mounted) {
@@ -349,13 +378,13 @@ class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
         continue;
       }
 
-      // Bounced back to the password form: the partial session is gone, not
-      // a wrong code.
+      // Back on the password form: the partial session is gone, the code was
+      // not refused.
       if (path.startsWith('/web/login')) {
         return const TotpSubmission.handshakeExpired();
       }
 
-      if (url != null && path.isNotEmpty) {
+      if (url != null && path.isNotEmpty && _isOnServer(url)) {
         final sessionId = await _readSessionCookie(url);
         if (sessionId != null && sessionId.isNotEmpty) {
           return TotpSubmission.authenticated(sessionId);
@@ -368,7 +397,8 @@ class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
     );
   }
 
-  /// Odoo's own wording for a refused code, read off the re-rendered form.
+  /// Returns Odoo's own reason for refusing a code, or null when the form shows
+  /// none.
   Future<String?> _readFormError() async {
     final message = await _webController?.evaluateJavascript(
       source: """
@@ -382,6 +412,7 @@ class _TotpWebViewFallbackState extends State<TotpWebViewFallback> {
     return (text == null || text.isEmpty || text == 'null') ? null : text;
   }
 
+  /// Returns the `session_id` cookie the WebView holds for [url], or null.
   Future<String?> _readSessionCookie(WebUri url) async {
     final cookies = await CookieManager.instance().getCookies(url: url);
     for (final cookie in cookies) {

@@ -4,6 +4,7 @@ import '../../../core/theme/app_theme.dart';
 import '../models/negative_quant.dart';
 import 'dashboard_empty_card.dart';
 
+/// The dashboard's Negative Stock Alerts section.
 class NegativeQuantsList extends StatelessWidget {
   final List<NegativeQuant> items;
   final bool isLoading;
@@ -51,6 +52,8 @@ class NegativeQuantsList extends StatelessWidget {
           ListView.separated(
             physics: const NeverScrollableScrollPhysics(),
             shrinkWrap: true,
+            // Unclipped, so the cards' shadows aren't cut at the edges.
+            clipBehavior: Clip.none,
             itemCount: items.length,
             separatorBuilder: (_, __) => const SizedBox(height: 12),
             itemBuilder: (ctx, i) => _tile(context, items[i]),
@@ -93,7 +96,7 @@ class NegativeQuantsList extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
-                    color: isDark ? Colors.white : AppTheme.textPrimary,
+                    color: AppTheme.primaryColor,
                   ),
                 ),
                 const SizedBox(height: 2),
@@ -111,7 +114,6 @@ class NegativeQuantsList extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           Text(
-            // Fractional quantities (kg, m…) keep their decimals.
             q.quantity == q.quantity.roundToDouble()
                 ? q.quantity.toStringAsFixed(0)
                 : q.quantity.toStringAsFixed(2),
@@ -129,8 +131,8 @@ class NegativeQuantsList extends StatelessWidget {
   Widget _shimmerList(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Shimmer.fromColors(
-      baseColor: isDark ? Colors.grey[800]! : Colors.grey[300]!,
-      highlightColor: isDark ? Colors.grey[700]! : Colors.grey[100]!,
+      baseColor: AppTheme.shimmerBase(isDark),
+      highlightColor: AppTheme.shimmerHighlight(isDark),
       child: Column(
         children: List.generate(4, (i) => i)
             .map(

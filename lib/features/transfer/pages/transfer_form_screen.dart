@@ -1,12 +1,16 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:provider/provider.dart';
 import '../providers/transfer_provider.dart';
 import '../../dashboard/providers/last_opened_provider.dart';
+import '../../../core/odoo/company_currency.dart';
+import '../../../core/odoo/odoo_datetime.dart';
 import '../../../core/services/review_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../shared/design/mobo_tokens.dart';
 import '../../../main.dart';
 import '../../dashboard/providers/dashboard_provider.dart';
 import '../models/transfer_model.dart';
@@ -15,14 +19,16 @@ import '../../../shared/widgets/cards/status_info_card.dart';
 import '../../../shared/widgets/forms/mobo_typeahead_dropdown_field.dart';
 import '../../../shared/widgets/forms/mobo_date_picker.dart';
 import '../../../shared/widgets/forms/mobo_product_search_field.dart';
-import '../../../shared/widgets/dialogs/loading_dialog.dart';
 import '../../../shared/widgets/dialogs/quantity_dialog.dart';
+import '../../../shared/widgets/dialogs/remove_product_dialog.dart';
+import '../../../shared/widgets/layout/pinned_action_bar.dart';
 import '../../../shared/widgets/snackbars/custom_snackbar.dart';
 import '../../../shared/widgets/dialogs/confirm_discard_dialog.dart';
 import '../../../shared/widgets/dialogs/common_dialog.dart';
 import '../../../core/services/haptics_service.dart';
+import '../../../core/utils/decimal_input.dart';
 
-/// Screen for creating or editing an internal stock transfer with multiple line items.
+/// Form that creates an internal transfer, or edits [transfer] when given.
 class TransferFormScreen extends StatefulWidget {
   final InternalTransfer? transfer;
 
@@ -32,11 +38,15 @@ class TransferFormScreen extends StatefulWidget {
   State<TransferFormScreen> createState() => _TransferFormScreenState();
 }
 
+/// Holds the form's values, tracks unsaved changes and saves the transfer.
 class _TransferFormScreenState extends State<TransferFormScreen> {
   final _formKey = GlobalKey<FormState>();
   final _scrollController = ScrollController();
 
   bool _isLoading = false;
+
+  /// The save button is showing the "Mark as To Do" step after a create.
+  bool _markingTodo = false;
   String? _error;
   bool _dropdownsLoading = true;
 
@@ -46,11 +56,15 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
   List<Map<String, dynamic>> _transferLines = [];
   DateTime? _scheduledDate;
 
+  /// The edited transfer as last read from the server, null until then.
+  InternalTransfer? _original;
+
   bool _isEditMode = false;
   bool _isReadOnly = false;
   bool _hasBeenSaved = false;
 
-  bool _isAddingLine = false;
+  final bool _isAddingLine = false;
+  String? _currencySymbol;
 
   @override
   void initState() {
@@ -64,38 +78,19 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
       _selectedPickingTypeId = widget.transfer!.pickingTypeId;
       _selectedLocationId = widget.transfer!.locationId;
       _selectedLocationDestId = widget.transfer!.locationDestId;
-      if (widget.transfer!.scheduledDate != null) {
-        try {
-          _scheduledDate = DateTime.parse(widget.transfer!.scheduledDate!);
-        } catch (e) {}
-      }
-
-      if (widget.transfer!.moveLines.isNotEmpty) {
-        _transferLines = widget.transfer!.moveLines.map((line) {
-          dynamic extractId(dynamic value) {
-            if (value is List && value.isNotEmpty) return value[0];
-            if (value is String && value.startsWith('[')) {
-              final match = RegExp(r'\[(\d+)').firstMatch(value);
-              if (match != null) {
-                return int.tryParse(match.group(1)!);
-              }
-            }
-            return value;
-          }
-
-          return {
-            'product_id': extractId(line.productId),
-            'product_name': line.productName ?? 'Unknown Product',
-            'product_uom': extractId(line.productUom ?? 1),
-            'quantity': line.quantity,
-          };
-        }).toList();
-      }
+      _scheduledDate = parseOdooDateTime(widget.transfer!.scheduledDate);
+      _transferLines = widget.transfer!.moveLines.map(_toFormLine).toList();
     }
 
     _captureBaseline();
 
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadInitialData());
+    _loadCurrency();
+  }
+
+  Future<void> _loadCurrency() async {
+    final symbol = await CompanyCurrency.symbol();
+    if (mounted && symbol != null) setState(() => _currencySymbol = symbol);
   }
 
   @override
@@ -104,10 +99,14 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
     super.dispose();
   }
 
+  /// Loads the operation types and locations, and the transfer being edited.
   Future<void> _loadInitialData() async {
     final provider = context.read<TransferProvider>();
 
-    setState(() => _dropdownsLoading = true);
+    setState(() {
+      _dropdownsLoading = true;
+      _error = null;
+    });
 
     try {
       await Future.wait([
@@ -131,11 +130,14 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
       if (!mounted) return;
       setState(() {
         _dropdownsLoading = false;
-        _error = 'Failed to load form data. Please try again.';
+        _error = e is StateError
+            ? e.message
+            : 'Failed to load form data. Please try again.';
       });
     }
   }
 
+  /// Preselects the first internal operation type for a new transfer.
   void _autoSelectInternalTransferType(TransferProvider provider) {
     final internalType = provider.pickingTypes.firstWhere((type) {
       final code = type['code']?.toString().toLowerCase() ?? '';
@@ -150,61 +152,66 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
     }
   }
 
+  /// Fills the form with the transfer as it is on the server.
+  ///
+  /// Throws when it cannot be read: saving is measured against [_original], so
+  /// a form without it could remove lines the user never saw.
   Future<void> _loadTransferDetails() async {
     final provider = context.read<TransferProvider>();
     final transfer = await provider.fetchTransferDetails(widget.transfer!.id!);
-
-    if (transfer != null && mounted) {
-      setState(() {
-        _selectedPickingTypeId = transfer.pickingTypeId;
-        _selectedLocationId = transfer.locationId;
-        _selectedLocationDestId = transfer.locationDestId;
-
-        if (transfer.scheduledDate != null) {
-          try {
-            _scheduledDate = DateTime.parse(transfer.scheduledDate!);
-          } catch (e) {}
-        }
-
-        _transferLines = transfer.moveLines.map((line) {
-          dynamic extractId(dynamic value) {
-            if (value is List && value.isNotEmpty) return value[0];
-            if (value is String && value.startsWith('[')) {
-              final match = RegExp(r'\[(\d+)').firstMatch(value);
-              if (match != null) {
-                return int.tryParse(match.group(1)!);
-              }
-            }
-            return value;
-          }
-
-          return {
-            'product_id': extractId(line.productId),
-            'product_name': line.productName ?? 'Unknown Product',
-            'product_uom': extractId(line.productUom ?? 1),
-            'quantity': line.quantity,
-            'unit_price': line.unitPrice,
-          };
-        }).toList();
-      });
+    if (!mounted) return;
+    if (transfer == null) {
+      throw StateError(provider.error ?? 'The transfer could not be loaded.');
     }
+
+    setState(() {
+      _original = transfer;
+      _isReadOnly = transfer.state == 'done' || transfer.state == 'cancel';
+      _selectedPickingTypeId = transfer.pickingTypeId;
+      _selectedLocationId = transfer.locationId;
+      _selectedLocationDestId = transfer.locationDestId;
+      _scheduledDate = parseOdooDateTime(transfer.scheduledDate);
+      _transferLines = transfer.moveLines.map(_toFormLine).toList();
+    });
   }
 
-  /// Snapshot of the form as the user first sees it, taken once loading
-  /// settles. Diffing against this — rather than against widget.transfer —
-  /// means values the form fills in by itself (the auto-selected transfer
-  /// type, everything refreshed from the server) count as the starting
-  /// point rather than as edits, and no date/string formats have to line up.
+  /// Returns the editable form of a line. Its `id` ties it to the stock move
+  /// it came from; lines added in the form have none.
+  static Map<String, dynamic> _toFormLine(TransferLine line) => {
+    'id': line.id,
+    'product_id': line.productId,
+    'product_name': line.productName ?? 'Unknown Product',
+    'product_uom': _idOf(line.productUom ?? 1),
+    'quantity': line.quantity,
+    'unit_price': line.unitPrice,
+  };
+
+  /// Returns the id in the text form of an `[id, name]` pair, or the value
+  /// itself when it is not one.
+  static dynamic _idOf(dynamic value) {
+    final match = value is String
+        ? RegExp(r'^\[(\d+)').firstMatch(value)
+        : null;
+    return match == null ? value : int.parse(match.group(1)!);
+  }
+
+  /// The form's values as the user first sees them, taken once loading ends.
+  ///
+  /// Unsaved changes are measured against these and not against the widget's
+  /// transfer, so values the form fills in by itself (the preselected type,
+  /// data refreshed from the server) do not count as edits.
   int? _baselinePickingTypeId;
   int? _baselineLocationId;
   int? _baselineLocationDestId;
   DateTime? _baselineScheduledDate;
   String _baselineLines = '';
 
+  /// Encodes the lines' products, quantities and prices for comparison.
   String _linesSignature() => _transferLines
       .map((l) => '${l['product_id']}:${l['quantity']}:${l['unit_price']}')
       .join('|');
 
+  /// Stores the current values as the starting point for [_hasUnsavedChanges].
   void _captureBaseline() {
     _baselinePickingTypeId = _selectedPickingTypeId;
     _baselineLocationId = _selectedLocationId;
@@ -226,7 +233,7 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
   bool get _requiredFieldsFilled =>
       _selectedLocationId != null &&
       _selectedLocationDestId != null &&
-      (_isEditMode || _selectedPickingTypeId != null);
+      (_isEditMode ? _original != null : _selectedPickingTypeId != null);
 
   bool get _canSave =>
       !_isLoading &&
@@ -237,6 +244,7 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
       _requiredFieldsFilled &&
       (!_isEditMode || _hasUnsavedChanges);
 
+  /// Whether the form may close, asking the user about unsaved changes.
   Future<bool> _handleWillPop() async {
     if (!_hasUnsavedChanges) return true;
 
@@ -252,6 +260,7 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
     return shouldPop ?? false;
   }
 
+  /// Adds a line for the picked product, priced at its sales price.
   void _onProductAdded(Map<String, dynamic> picked) {
     if (_isReadOnly) {
       _showMessage('Cannot edit a completed transfer', isError: true);
@@ -276,16 +285,27 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
     });
   }
 
-  void _removeProductLine(int index) {
+  /// Removes a product line once the user confirms.
+  Future<void> _removeProductLine(int index) async {
     if (_isReadOnly) {
       _showMessage('Cannot edit a completed transfer', isError: true);
       return;
     }
+    if (index < 0 || index >= _transferLines.length) return;
 
-    setState(() => _transferLines.removeAt(index));
+    final line = _transferLines[index];
+    final confirmed = await confirmRemoveProduct(
+      context,
+      documentType: 'transfer',
+      productName: line['product_name']?.toString(),
+    );
+    if (!confirmed || !mounted) return;
+
+    setState(() => _transferLines.removeWhere((l) => identical(l, line)));
     HapticsService.light();
   }
 
+  /// Asks for a line's quantity in a dialog.
   Future<void> _editProductQuantity(int index) async {
     if (_isReadOnly) {
       _showMessage('Cannot edit a completed transfer', isError: true);
@@ -305,6 +325,10 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
     }
   }
 
+  /// Creates or updates the transfer, then closes the form with a result map
+  /// holding `success`, `message` and, when a follow-up step failed, `warning`.
+  ///
+  /// After a create the user is offered to mark the transfer as to do.
   Future<void> _saveTransfer() async {
     if (_isReadOnly) {
       _showMessage('Cannot edit a completed transfer', isError: true);
@@ -323,25 +347,20 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
     }
 
     setState(() => _isLoading = true);
-    LoadingDialog.show(
-      context,
-      message: _isEditMode ? 'Updating transfer...' : 'Creating transfer...',
-    );
 
     try {
       final provider = context.read<TransferProvider>();
 
       if (_isEditMode) {
         final success = await provider.updateInternalTransfer(
-          transferId: widget.transfer!.id!,
+          original: _original!,
           locationId: _selectedLocationId,
           locationDestId: _selectedLocationDestId,
-          scheduledDate: _scheduledDate?.toIso8601String(),
+          scheduledDate: _scheduledDate,
           moveLines: _transferLines,
         );
 
         if (mounted) {
-          LoadingDialog.hide(context);
           if (success) {
             setState(() => _hasBeenSaved = true);
 
@@ -365,14 +384,16 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
           locationId: _selectedLocationId!,
           locationDestId: _selectedLocationDestId!,
           moveLines: _transferLines,
-          scheduledDate: _scheduledDate?.toIso8601String(),
+          scheduledDate: _scheduledDate,
         );
 
         if (mounted) {
-          LoadingDialog.hide(context);
-
           if (pickingId != null) {
-            setState(() => _hasBeenSaved = true);
+            // Stops the button's spinner before the prompt opens over it.
+            setState(() {
+              _hasBeenSaved = true;
+              _isLoading = false;
+            });
 
             final markAsTodo = await _showMarkAsTodoDialog();
 
@@ -388,10 +409,8 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
             }
 
             if (mounted) {
-              // Recorded after the form closes: awaiting these first left
-              // the form open and interactive for a dozen RPCs, and a back
-              // press in that window made the late pop close the page below
-              // it instead — blanking the app.
+              // Not awaited: the form must close before these requests end, or
+              // a back press meanwhile makes the pop below close another page.
               unawaited(
                 _recordCreatedTransfer(
                   pickingId,
@@ -408,9 +427,9 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
               });
 
               ReviewService().trackSignificantEvent();
-              // Let the success snackbar (a dialog route) dismiss itself
-              // before the rating dialog is pushed, so its timer can't pop
-              // the wrong route.
+              // The success snackbar is a dialog route: it must close itself
+              // before the rating dialog opens, or its timer pops the wrong
+              // route.
               Future.delayed(const Duration(milliseconds: 3500), () {
                 final targetContext = navigatorKey.currentContext;
                 if (targetContext != null && targetContext.mounted) {
@@ -424,7 +443,6 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
       }
     } catch (e) {
       if (mounted) {
-        LoadingDialog.hide(context);
         setState(() => _isLoading = false);
 
         String errorMessage = 'Failed to save transfer';
@@ -447,6 +465,7 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
     }
   }
 
+  /// Asks whether to confirm the transfer that was just created.
   Future<bool?> _showMarkAsTodoDialog() {
     return showDialog<bool>(
       context: context,
@@ -463,28 +482,36 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
     );
   }
 
-  /// The dashboard is refreshed once the form has closed; the failure is
-  /// reported by the screen the form returns to, since closing the form
-  /// would close a snackbar shown here.
+  /// Confirms the created transfer and returns whether it worked.
+  ///
+  /// A failure is reported by the screen the form returns to, because closing
+  /// the form would also close a snackbar shown here.
   Future<bool> _performMarkAsTodo(int transferId) async {
-    LoadingDialog.show(context, message: 'Marking as todo...');
+    setState(() {
+      _isLoading = true;
+      _markingTodo = true;
+    });
 
     try {
       final provider = context.read<TransferProvider>();
       await provider.markAsTodo(transferId);
-
-      if (mounted) LoadingDialog.hide(context);
       return true;
     } catch (e) {
-      if (mounted) LoadingDialog.hide(context);
       return false;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _markingTodo = false;
+        });
+      }
     }
   }
 
-  /// Closes this form with [result] — and only this form. `Navigator.pop`
-  /// closes whatever route is on top, so after a back press (the form
-  /// already closing) or with a dialog or picker above it, it closed the
-  /// wrong route: the shell page below, leaving the app blank.
+  /// Closes this form, and only this form, with [result].
+  ///
+  /// A plain `Navigator.pop` closes whatever route is on top. That is the wrong
+  /// one while a dialog is open above the form or the form is already closing.
   void _popSelf(Object? result) {
     if (!mounted) return;
     final route = ModalRoute.of(context);
@@ -494,15 +521,18 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
     if (route.isCurrent) navigator.pop(result);
   }
 
+  /// Reloads the dashboard's counts, ignoring a failure.
   static Future<void> _refreshDashboard(DashboardProvider dashboard) async {
     try {
       await dashboard.fetchStats(forceRefresh: true);
     } catch (_) {}
   }
 
-  /// Adds the new transfer to "Recently opened" and refreshes the
-  /// dashboard. Takes the providers rather than reading them from
-  /// `context`, which is gone by the time this finishes.
+  /// Adds the created transfer to the recently opened items and refreshes the
+  /// dashboard.
+  ///
+  /// Takes the providers as arguments because the form's context is gone by the
+  /// time this finishes.
   static Future<void> _recordCreatedTransfer(
     int pickingId,
     TransferProvider transfers,
@@ -533,6 +563,7 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
     }
   }
 
+  /// Shows the sum of quantity times unit price over all lines.
   Widget _buildTransferTotals(bool isDark) {
     double subtotal = 0;
     for (var line in _transferLines) {
@@ -546,15 +577,9 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: isDark
-            ? Colors.white.withValues(alpha: .1)
-            : StatusColors.blue.withValues(alpha: 0.1),
+        color: StatusColors.blue.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: .3)
-              : StatusColors.blue.withValues(alpha: 0.3),
-        ),
+        border: Border.all(color: StatusColors.blue.withValues(alpha: 0.3)),
       ),
       child: Column(
         children: [
@@ -588,7 +613,7 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
           ),
         ),
         Text(
-          '\$ ${amount.toStringAsFixed(2)}',
+          _formatAmount(amount, _currencySymbol),
           style: TextStyle(
             fontSize: isTotal ? 18 : 16,
             fontWeight: isTotal ? FontWeight.bold : FontWeight.w500,
@@ -609,10 +634,10 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
     return PopScope(
       // Not while saving: the save pops the form itself when it is done.
       canPop: !_isLoading && !_hasUnsavedChanges,
-      onPopInvoked: (didPop) async {
+      onPopInvokedWithResult: (didPop, _) async {
         if (didPop || _isLoading) return;
         final shouldPop = await _handleWillPop();
-        if (shouldPop && mounted) {
+        if (shouldPop && context.mounted) {
           Navigator.of(context).pop();
         }
       },
@@ -625,7 +650,7 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
               if (_isLoading) return;
               if (_hasUnsavedChanges) {
                 final shouldPop = await _handleWillPop();
-                if (shouldPop && mounted) Navigator.pop(context);
+                if (shouldPop && context.mounted) Navigator.pop(context);
               } else {
                 Navigator.pop(context);
               }
@@ -666,39 +691,18 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
             : _error != null
             ? _buildErrorState()
             : _buildForm(isDark, theme),
-        bottomNavigationBar: _isReadOnly
+        bottomNavigationBar: _isReadOnly || _dropdownsLoading || _error != null
             ? null
-            : Container(
-                padding: EdgeInsets.only(
-                  left: 20,
-                  right: 20,
-                  top: 16,
-                  bottom: MediaQuery.of(context).padding.bottom + 16,
-                ),
-                decoration: BoxDecoration(
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.05),
-                      blurRadius: 10,
-                      offset: const Offset(0, -2),
-                    ),
-                  ],
-                ),
+            : PinnedActionBar(
                 child: SizedBox(
                   width: double.infinity,
                   height: 48,
                   child: ElevatedButton.icon(
                     onPressed: _canSave ? _saveTransfer : null,
                     icon: _isLoading
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                Colors.white,
-                              ),
-                            ),
+                        ? LoadingAnimationWidget.staggeredDotsWave(
+                            color: Colors.white,
+                            size: 20,
                           )
                         : Icon(
                             _isEditMode
@@ -708,7 +712,9 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
                           ),
                     label: Text(
                       _isLoading
-                          ? (_isEditMode
+                          ? (_markingTodo
+                                ? 'Marking as To Do...'
+                                : _isEditMode
                                 ? 'Updating Transfer...'
                                 : 'Creating Transfer...')
                           : (_isEditMode
@@ -722,12 +728,14 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
                     style: ElevatedButton.styleFrom(
                       backgroundColor: theme.primaryColor,
                       foregroundColor: Colors.white,
-                      disabledBackgroundColor: isDark
-                          ? Colors.grey[700]
-                          : Colors.grey[300],
-                      disabledForegroundColor: isDark
-                          ? Colors.grey[400]
-                          : Colors.grey[500],
+                      // Grey only while there is nothing to save, not while a
+                      // save is running.
+                      disabledBackgroundColor: _isLoading
+                          ? theme.primaryColor
+                          : AppTheme.disabledButtonFillFor(isDark),
+                      disabledForegroundColor: _isLoading
+                          ? Colors.white
+                          : AppTheme.disabledButtonText,
                       elevation: 0,
                       shadowColor: Colors.transparent,
                       shape: RoundedRectangleBorder(
@@ -832,17 +840,20 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
                               dynamic dest = pt['default_location_dest_id'];
                               int? srcId;
                               int? destId;
-                              if (src is int)
+                              if (src is int) {
                                 srcId = src;
-                              else if (src is List && src.isNotEmpty)
+                              } else if (src is List && src.isNotEmpty) {
                                 srcId = src[0] as int?;
-                              if (dest is int)
+                              }
+                              if (dest is int) {
                                 destId = dest;
-                              else if (dest is List && dest.isNotEmpty)
+                              } else if (dest is List && dest.isNotEmpty) {
                                 destId = dest[0] as int?;
+                              }
                               if (srcId != null) _selectedLocationId = srcId;
-                              if (destId != null)
+                              if (destId != null) {
                                 _selectedLocationDestId = destId;
+                              }
                             }
                           });
                         },
@@ -933,6 +944,7 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
                     if (!_isReadOnly)
                       MoboProductSearchField(
                         isDark: isDark,
+                        isRequired: true,
                         onProductAdded: _onProductAdded,
                       ),
                     const SizedBox(height: 20),
@@ -988,11 +1000,13 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
                           ...List.generate(_transferLines.length, (index) {
                             final line = _transferLines[index];
                             return _TransferLineItem(
+                              key: ObjectKey(line),
                               line: line,
                               index: index,
                               isLast: index == _transferLines.length - 1,
                               isDark: isDark,
                               isReadOnly: _isReadOnly,
+                              currencySymbol: _currencySymbol,
                               onEdit: () => _editProductQuantity(index),
                               onDelete: () => _removeProductLine(index),
                               onUpdate: (quantity, unitPrice) {
@@ -1129,10 +1143,14 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
                   }
                 },
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            height: MoboSpacing.fieldMinHeight,
+            alignment: Alignment.centerLeft,
+            // 1px less than the text fields' inset: the border adds its width.
+            padding: const EdgeInsets.symmetric(horizontal: 15),
             decoration: BoxDecoration(
               color: isDark ? Colors.grey[850] : AppTheme.inputFill,
               borderRadius: BorderRadius.circular(AppRadius.md),
+              border: Border.all(color: AppTheme.restingBorderColor(isDark)),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1141,8 +1159,7 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
                   _scheduledDate == null
                       ? 'Select date (optional)'
                       : '${_scheduledDate!.day}/${_scheduledDate!.month}/${_scheduledDate!.year}',
-                  // The base style the dropdowns' text is drawn from, so the
-                  // date reads at their size (16) and the box is as tall.
+                  // Matches the text of the dropdowns above.
                   style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                     fontSize: 16,
                     color: _scheduledDate == null
@@ -1170,22 +1187,30 @@ class _TransferFormScreenState extends State<TransferFormScreen> {
   }
 }
 
+/// An amount with the company's currency symbol, when that is known.
+String _formatAmount(double amount, String? symbol) =>
+    [if (symbol != null) symbol, amount.toStringAsFixed(2)].join(' ');
+
+/// A product line of the form with its quantity, unit price and total.
 class _TransferLineItem extends StatefulWidget {
   final Map<String, dynamic> line;
   final int index;
   final bool isLast;
   final bool isDark;
   final bool isReadOnly;
+  final String? currencySymbol;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final Function(double, double) onUpdate;
 
   const _TransferLineItem({
+    super.key,
     required this.line,
     required this.index,
     required this.isLast,
     required this.isDark,
     required this.isReadOnly,
+    required this.currencySymbol,
     required this.onEdit,
     required this.onDelete,
     required this.onUpdate,
@@ -1195,6 +1220,7 @@ class _TransferLineItem extends StatefulWidget {
   State<_TransferLineItem> createState() => _TransferLineItemState();
 }
 
+/// Keeps the line's quantity and price in step with the form's values.
 class _TransferLineItemState extends State<_TransferLineItem> {
   late double quantity;
   late double unitPrice;
@@ -1247,9 +1273,7 @@ class _TransferLineItemState extends State<_TransferLineItem> {
                             'Unnamed Product',
                         style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w600,
-                          color: widget.isDark
-                              ? Colors.white
-                              : theme.primaryColor,
+                          color: theme.primaryColor,
                         ),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
@@ -1258,22 +1282,37 @@ class _TransferLineItemState extends State<_TransferLineItem> {
                   ),
                 ),
                 if (!widget.isReadOnly)
-                  IconButton(
-                    icon: Icon(
-                      HugeIcons.strokeRoundedDelete02,
-                      color: StatusColors.red,
-                      size: 20,
+                  // Level with the product name's first line. The nudge removes
+                  // the blank margin the icon font leaves beside the bin.
+                  Transform.translate(
+                    offset: const Offset(1, 0),
+                    child: IconButton(
+                      icon: Icon(
+                        HugeIcons.strokeRoundedDelete02,
+                        color: StatusColors.red,
+                        size: 20,
+                      ),
+                      tooltip: 'Delete',
+                      onPressed: widget.onDelete,
+                      padding: EdgeInsets.zero,
+                      alignment: Alignment.centerRight,
+                      // Compact density would shave 8px off the box below.
+                      visualDensity: VisualDensity.standard,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 28,
+                        height: 24,
+                      ),
+                      style: IconButton.styleFrom(
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
                     ),
-                    tooltip: 'Delete',
-                    onPressed: widget.onDelete,
                   ),
               ],
             ),
 
             const SizedBox(height: 12),
-            // The two inputs share the row's full width: with the Total
-            // beside them each was ~88px, too narrow for the price once its
-            // "USD" prefix took its share.
+            // The total has its own row: beside it these inputs are too narrow
+            // for a price with its currency prefix.
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1322,6 +1361,7 @@ class _TransferLineItemState extends State<_TransferLineItem> {
                             widget.onUpdate(quantity, value);
                           }
                         },
+                        currencySymbol: widget.currencySymbol,
                         isReadOnly: widget.isReadOnly,
                       ),
                     ],
@@ -1341,10 +1381,10 @@ class _TransferLineItemState extends State<_TransferLineItem> {
                   ),
                 ),
                 Text(
-                  '\$ ${subtotal.toStringAsFixed(2)}',
+                  _formatAmount(subtotal, widget.currencySymbol),
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.bold,
-                    color: widget.isDark ? Colors.white : theme.primaryColor,
+                    color: theme.primaryColor,
                   ),
                 ),
               ],
@@ -1356,15 +1396,16 @@ class _TransferLineItemState extends State<_TransferLineItem> {
   }
 }
 
-/// The decoration of the Quantity and Unit Price inputs. One definition, so
-/// the two are the same height with their text on the same line: the padding
-/// centres a single line in the 40px field, and the prefix (the currency)
-/// takes only its own height, so it cannot push the text off-centre.
+/// Builds the decoration shared by the Quantity and Unit Price inputs.
+///
+/// The padding centres one line of text in the 44px field, and the prefix and
+/// suffix take only their own size, so they cannot push the text off-centre.
 InputDecoration _lineInputDecoration({
   required bool isDark,
   required double horizontalPadding,
   String? hintText,
   Widget? prefix,
+  Widget? suffix,
 }) {
   OutlineInputBorder border([BorderSide side = BorderSide.none]) =>
       OutlineInputBorder(
@@ -1384,19 +1425,22 @@ InputDecoration _lineInputDecoration({
     isDense: true,
     counterText: '',
     contentPadding: EdgeInsets.symmetric(
-      vertical: 10,
+      vertical: 12,
       horizontal: horizontalPadding,
     ),
     prefixIcon: prefix,
     prefixIconConstraints: const BoxConstraints(minWidth: 0, minHeight: 0),
-    border: border(),
-    enabledBorder: border(),
+    suffixIcon: suffix,
+    suffixIconConstraints: const BoxConstraints(minWidth: 0, minHeight: 0),
+    border: border(AppTheme.restingBorderSide(isDark)),
+    enabledBorder: border(AppTheme.restingBorderSide(isDark)),
     focusedBorder: border(
       const BorderSide(color: AppTheme.primaryColor, width: 2),
     ),
   );
 }
 
+/// A quantity field with minus and plus buttons at its ends.
 class _TransferQuantityInput extends StatefulWidget {
   final double initialValue;
   final Function(double) onChanged;
@@ -1412,44 +1456,91 @@ class _TransferQuantityInput extends StatefulWidget {
   _TransferQuantityInputState createState() => _TransferQuantityInputState();
 }
 
+/// Parses, corrects and steps the typed quantity.
 class _TransferQuantityInputState extends State<_TransferQuantityInput> {
-  late TextEditingController _controller;
+  late final TextEditingController _controller;
+  final FocusNode _focusNode = FocusNode();
 
   @override
   void initState() {
     super.initState();
-    _controller = TextEditingController(
-      text: widget.initialValue.toStringAsFixed(0),
-    );
-    _controller.addListener(_onQuantityChanged);
+    _controller = TextEditingController(text: _format(widget.initialValue));
+    _focusNode.addListener(_onFocusChanged);
   }
 
   @override
   void didUpdateWidget(_TransferQuantityInput oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.initialValue != oldWidget.initialValue) {
-      final newText = widget.initialValue.toStringAsFixed(0);
-      if (_controller.text != newText) {
-        _controller.removeListener(_onQuantityChanged);
-        _controller.text = newText;
-        _controller.addListener(_onQuantityChanged);
-      }
+    // The field's own edits arrive here too. Writing those back would turn a
+    // cleared field into "1", or drop a trailing ".", while the user types.
+    if (widget.initialValue != oldWidget.initialValue &&
+        widget.initialValue != _current) {
+      _setQuantity(widget.initialValue);
     }
   }
 
   @override
   void dispose() {
-    _controller.removeListener(_onQuantityChanged);
     _controller.dispose();
+    _focusNode.dispose();
     super.dispose();
   }
 
-  void _onQuantityChanged() {
-    final value = double.tryParse(_controller.text) ?? 0.0;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      widget.onChanged(value > 0 ? value : 1.0);
-    });
+  /// Formats a quantity with up to three decimals and no trailing zeros:
+  /// `2.0` → `2`, `2.5` → `2.5`.
+  static String _format(double value) =>
+      value.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
+
+  double? get _parsed => parseDecimalInput(_controller.text);
+
+  /// The quantity the line counts: 1 when the text is empty, zero or not a
+  /// number.
+  double get _current {
+    final value = _parsed;
+    return value != null && value > 0 ? value : 1.0;
+  }
+
+  /// Shows the 1 the line already counts once the user leaves a field without
+  /// a valid quantity.
+  void _onFocusChanged() {
+    if (!_focusNode.hasFocus) {
+      final value = _parsed;
+      if (value == null || value <= 0) setState(() => _setQuantity(1));
+    }
+  }
+
+  /// Sets the text with the caret at the end. Assigning only the text leaves
+  /// the selection invalid, and a focused field then loses its caret.
+  void _setQuantity(double value) {
+    final text = _format(value);
+    _controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  /// Changes the quantity by [delta], never going below 1.
+  void _step(int delta) {
+    final next = _current + delta;
+    setState(() => _setQuantity(next < 1 ? 1 : next));
+    widget.onChanged(_current);
+  }
+
+  Widget _stepButton(
+    IconData icon,
+    String tooltip,
+    bool isDark,
+    VoidCallback? onPressed,
+  ) {
+    return IconButton(
+      icon: Icon(icon, size: 18),
+      tooltip: tooltip,
+      onPressed: widget.isReadOnly ? null : onPressed,
+      color: AppTheme.primaryColor,
+      disabledColor: isDark ? Colors.grey[600] : Colors.grey[400],
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints.tightFor(width: 36, height: 40),
+    );
   }
 
   @override
@@ -1457,14 +1548,15 @@ class _TransferQuantityInputState extends State<_TransferQuantityInput> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
-    // §6 quantity/numeric field — a plain numeric field, not a +/- stepper.
     return SizedBox(
-      height: 40,
+      height: 44,
       child: TextField(
         controller: _controller,
+        focusNode: _focusNode,
         textAlign: TextAlign.center,
-        keyboardType: TextInputType.number,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
         readOnly: widget.isReadOnly,
+        cursorColor: AppTheme.primaryColor,
         style: theme.textTheme.bodyMedium?.copyWith(
           fontWeight: FontWeight.w600,
           color: isDark ? Colors.white : Colors.black,
@@ -1472,20 +1564,47 @@ class _TransferQuantityInputState extends State<_TransferQuantityInput> {
         decoration: _lineInputDecoration(
           isDark: isDark,
           horizontalPadding: 4,
-          hintText: 'Quantity',
+          hintText: '1',
+          prefix: _stepButton(
+            Icons.remove,
+            'Decrease quantity',
+            isDark,
+            _current > 1 ? () => _step(-1) : null,
+          ),
+          suffix: _stepButton(
+            Icons.add,
+            'Increase quantity',
+            isDark,
+            () => _step(1),
+          ),
         ),
+        onChanged: (_) {
+          // Rebuilds so the minus button disables at 1.
+          setState(() {});
+          widget.onChanged(_current);
+        },
+        onTap: () => _controller.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: _controller.text.length,
+        ),
+        // A tap outside does not unfocus a field on mobile, and the quantity is
+        // only corrected once the focus is lost.
+        onTapOutside: (_) => _focusNode.unfocus(),
       ),
     );
   }
 }
 
+/// A unit price field, with the currency in front when it is known.
 class _TransferPriceInput extends StatefulWidget {
   final double initialValue;
+  final String? currencySymbol;
   final Function(double) onChanged;
   final bool isReadOnly;
 
   const _TransferPriceInput({
     required this.initialValue,
+    required this.currencySymbol,
     required this.onChanged,
     this.isReadOnly = false,
   });
@@ -1494,6 +1613,7 @@ class _TransferPriceInput extends StatefulWidget {
   _TransferPriceInputState createState() => _TransferPriceInputState();
 }
 
+/// Keeps the price text and reports its changes to the line.
 class _TransferPriceInputState extends State<_TransferPriceInput> {
   late TextEditingController _controller;
   final _focusNode = FocusNode();
@@ -1502,7 +1622,7 @@ class _TransferPriceInputState extends State<_TransferPriceInput> {
   void initState() {
     super.initState();
     _controller = TextEditingController(
-      text: widget.initialValue.toStringAsFixed(2),
+      text: formatDecimalInput(widget.initialValue, minDecimals: 2),
     );
     _controller.addListener(_onPriceChanged);
   }
@@ -1510,13 +1630,17 @@ class _TransferPriceInputState extends State<_TransferPriceInput> {
   @override
   void didUpdateWidget(_TransferPriceInput oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.initialValue != oldWidget.initialValue) {
-      final newText = widget.initialValue.toStringAsFixed(2);
-      if (_controller.text != newText) {
-        _controller.removeListener(_onPriceChanged);
-        _controller.text = newText;
-        _controller.addListener(_onPriceChanged);
-      }
+    // Not for the value just typed here: rewriting "12.5" as "12.50" would get
+    // in the way of the next digit.
+    final typed = parseDecimalInput(_controller.text) ?? 0.0;
+    if (widget.initialValue != oldWidget.initialValue &&
+        widget.initialValue != typed) {
+      _controller.removeListener(_onPriceChanged);
+      _controller.text = formatDecimalInput(
+        widget.initialValue,
+        minDecimals: 2,
+      );
+      _controller.addListener(_onPriceChanged);
     }
   }
 
@@ -1528,9 +1652,9 @@ class _TransferPriceInputState extends State<_TransferPriceInput> {
     super.dispose();
   }
 
+  /// Parses the typed price and reports it once the current frame has ended.
   void _onPriceChanged() {
-    final cleanText = _controller.text.replaceAll(RegExp(r'[^\d.]'), '');
-    final value = double.tryParse(cleanText) ?? 0.0;
+    final value = parseDecimalInput(_controller.text) ?? 0.0;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       widget.onChanged(value);
@@ -1543,11 +1667,13 @@ class _TransferPriceInputState extends State<_TransferPriceInput> {
     final isDark = theme.brightness == Brightness.dark;
 
     return SizedBox(
-      height: 40,
+      height: 44,
       child: TextField(
         controller: _controller,
         focusNode: _focusNode,
         textAlign: TextAlign.right,
+        cursorColor: AppTheme.primaryColor,
+        onTapOutside: (_) => _focusNode.unfocus(),
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         readOnly: widget.isReadOnly,
         style: theme.textTheme.bodyMedium?.copyWith(
@@ -1557,13 +1683,17 @@ class _TransferPriceInputState extends State<_TransferPriceInput> {
         decoration: _lineInputDecoration(
           isDark: isDark,
           horizontalPadding: 12,
-          prefix: Padding(
-            padding: const EdgeInsets.only(left: 12, right: 8),
-            child: Text(
-              'USD',
-              style: TextStyle(color: isDark ? Colors.grey[400] : Colors.grey),
-            ),
-          ),
+          prefix: widget.currencySymbol == null
+              ? null
+              : Padding(
+                  padding: const EdgeInsets.only(left: 12, right: 8),
+                  child: Text(
+                    widget.currencySymbol!,
+                    style: TextStyle(
+                      color: isDark ? Colors.grey[400] : Colors.grey,
+                    ),
+                  ),
+                ),
         ),
       ),
     );

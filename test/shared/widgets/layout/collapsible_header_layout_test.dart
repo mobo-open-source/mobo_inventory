@@ -44,10 +44,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // The list scrolled under a header that stayed put.
-    expect(
-      tester.getTopLeft(find.byKey(const ValueKey('search'))),
-      searchTop,
-    );
+    expect(tester.getTopLeft(find.byKey(const ValueKey('search'))), searchTop);
     expect(find.text('Row 0'), findsNothing);
   });
 

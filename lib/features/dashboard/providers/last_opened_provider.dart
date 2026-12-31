@@ -6,14 +6,19 @@ import '../../../core/routing/app_routes.dart';
 import '../../../core/services/access_rights_service.dart';
 import '../../../core/services/odoo_session_manager.dart';
 
+/// A record the user opened, kept so the dashboard can open it again.
 class LastOpenedItem {
   final String id;
   final String type;
   final String title;
   final String subtitle;
   final String route;
+
+  /// The arguments [route] is opened with.
   final Map<String, dynamic>? data;
   final DateTime lastAccessed;
+
+  /// Names the icon to show (see [iconFromKey]).
   final String iconKey;
 
   LastOpenedItem({
@@ -27,6 +32,7 @@ class LastOpenedItem {
     required this.iconKey,
   });
 
+  /// The stored form, read back by [fromJson].
   Map<String, dynamic> toJson() {
     return {
       'id': id,
@@ -40,9 +46,10 @@ class LastOpenedItem {
     };
   }
 
-  /// Whether the signed-in user may open this item: its record must be
-  /// readable, and a tab it opens must be shown — the shell sends the user
-  /// straight back to the Dashboard from a hidden one. Fails open like
+  /// Whether the signed-in user may open this item.
+  ///
+  /// Its record must be readable, and a tab it opens must be visible: the shell
+  /// sends the user back to the Dashboard from a hidden one. Fails open like
   /// [AccessRightsService.can].
   bool canOpen(AccessRightsService access) {
     switch (route) {
@@ -56,6 +63,7 @@ class LastOpenedItem {
     return true;
   }
 
+  /// The icon for a stored [iconKey]; a plain file for an unknown one.
   static IconData iconFromKey(String key) {
     switch (key) {
       case 'inventory_2_outlined':
@@ -69,6 +77,7 @@ class LastOpenedItem {
     }
   }
 
+  /// Reads an item stored with [toJson].
   static LastOpenedItem fromJson(Map<String, dynamic> json) {
     return LastOpenedItem(
       id: json['id'],
@@ -83,9 +92,12 @@ class LastOpenedItem {
   }
 }
 
+/// Keeps the records the user opened last, stored per account.
 class LastOpenedProvider extends ChangeNotifier {
-  /// The pre-scoping key, shared by every account. Its items cannot be
-  /// attributed to any one account, so it is dropped rather than migrated.
+  /// The prefix of every storage key.
+  ///
+  /// On its own it is an unscoped key shared by all accounts. Items stored
+  /// under it belong to no known account, so it is deleted on load.
   static const String _legacyStorageKey = 'last_opened_items_inv';
   static const int _maxItems = 10;
 
@@ -99,9 +111,11 @@ class LastOpenedProvider extends ChangeNotifier {
     _loadItems();
   }
 
-  /// Recent items are stored per account (`serverUrl|database|userId`).
-  /// One shared list showed account A's records on account B's dashboard,
-  /// and tapping one opened that record id on the wrong database.
+  /// The storage key of the signed-in account (`serverUrl|database|userId`), or
+  /// null when signed out.
+  ///
+  /// Items must stay scoped to one account: the same record id is a different
+  /// record in another database.
   Future<String?> _storageKey() async {
     final session = await OdooSessionManager.getCurrentSession();
     if (session == null) return null;
@@ -109,14 +123,16 @@ class LastOpenedProvider extends ChangeNotifier {
         '${session.userId}';
   }
 
-  /// Swaps in the recent items of the account now signed in. Called on every
-  /// account change.
+  /// Swaps in the recent items of the account now signed in.
+  ///
+  /// Must be called on every account change.
   Future<void> reloadForCurrentAccount() async {
     _items = [];
     notifyListeners();
     await _loadItems();
   }
 
+  /// Reads the account's items, newest first; none when they can't be read.
   Future<void> _loadItems() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -139,6 +155,7 @@ class LastOpenedProvider extends ChangeNotifier {
     }
   }
 
+  /// Stores the items under the account's key. A failed write is ignored.
   Future<void> _saveItems() async {
     try {
       final key = await _storageKey();
@@ -146,9 +163,12 @@ class LastOpenedProvider extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       final jsonList = _items.map((item) => item.toJson()).toList();
       await prefs.setString(key, json.encode(jsonList));
-    } catch (e) {}
+    } catch (_) {
+      // The list still works until the app is closed.
+    }
   }
 
+  /// Puts [item] first, replacing an older entry with the same id.
   Future<void> addItem(LastOpenedItem item) async {
     _items.removeWhere((existingItem) => existingItem.id == item.id);
 
@@ -162,6 +182,7 @@ class LastOpenedProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Records that a product was opened.
   Future<void> trackInventoryProductAccess({
     required String productId,
     required String productName,
@@ -182,6 +203,7 @@ class LastOpenedProvider extends ChangeNotifier {
     await addItem(item);
   }
 
+  /// Records that a transfer was opened.
   Future<void> trackTransferAccess({
     required String transferId,
     required String transferName,
@@ -202,6 +224,7 @@ class LastOpenedProvider extends ChangeNotifier {
     await addItem(item);
   }
 
+  /// Records that a reordering rule was opened.
   Future<void> trackReplenishmentAccess({
     required String replenishmentId,
     required String productName,
@@ -234,6 +257,7 @@ class LastOpenedProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// How long ago [dateTime] was, such as `5m ago`.
   String getTimeAgo(DateTime dateTime) {
     final now = DateTime.now();
     final difference = now.difference(dateTime);

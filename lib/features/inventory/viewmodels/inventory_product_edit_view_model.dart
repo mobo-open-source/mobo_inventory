@@ -1,22 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import '../../../core/exceptions/odoo_error_mapper.dart';
 import '../../../core/services/odoo_session_manager.dart';
 import '../../../core/utils/base64_utils.dart';
 
-/// One Odoo `call_kw` round trip; [OdooSessionManager.callKwWithCompany] in
-/// the app, a fake in tests.
+/// One Odoo `call_kw` round trip.
+///
+/// It is [OdooSessionManager.callKwWithCompany] in the app and a fake in tests.
 typedef OdooCallKw = Future<dynamic> Function(Map<String, dynamic> payload);
 
-/// Backs the product form, both for editing an existing `product.product`
-/// ([load]) and for creating a new `product.template` ([initCreate]).
+/// State of the product form, for editing a `product.product` ([load]) or
+/// creating a `product.template` ([initCreate]).
 ///
 /// Every read and write is checked against the server's `fields_get` first.
-/// Several fields the form shows come from apps an Inventory-only database
-/// does not have — `taxes_id` (Invoicing/`account`) and `sale_delay`
-/// (Sales) — and naming a missing field makes Odoo reject the whole call.
-/// The form used to read them unconditionally, so on such a database the
-/// read failed, the error was swallowed and the edit form opened blank.
+/// Some fields come from apps a database may not have, such as `taxes_id`
+/// (Invoicing) and `sale_delay` (Sales), and naming a missing field makes Odoo
+/// reject the whole call.
 class InventoryProductEditViewModel extends ChangeNotifier {
   InventoryProductEditViewModel({OdooCallKw? callKw})
     : _callKw = callKw ?? OdooSessionManager.callKwWithCompany;
@@ -31,7 +31,6 @@ class InventoryProductEditViewModel extends ChangeNotifier {
   double? standardPrice;
   double? weight;
   double? volume;
-  String dimensions = '';
   double? leadTime;
   int? categId;
   int? uomId;
@@ -42,8 +41,9 @@ class InventoryProductEditViewModel extends ChangeNotifier {
   bool purchaseOk = true;
   String? imageBase64;
 
-  /// Whether a new product tracks its stock (Odoo 18+ `is_storable`, or the
-  /// "Storable Product" type before that). Only sent on create.
+  /// Whether a new product tracks its stock. Only sent on create.
+  ///
+  /// This is `is_storable` on Odoo 18+, and the "Storable Product" type before.
   bool trackInventory = true;
 
   /// The `product.product` being edited; null in create mode.
@@ -53,6 +53,7 @@ class InventoryProductEditViewModel extends ChangeNotifier {
   /// The `product.template` id [save] created, in create mode.
   int? createdTemplateId;
 
+  /// Dropdown options: each map has a `value` (the id) and a `label`.
   List<Map<String, String>> categoryOptions = [];
   List<Map<String, String>> taxOptions = [];
   List<Map<String, String>> uomOptions = [];
@@ -60,26 +61,35 @@ class InventoryProductEditViewModel extends ChangeNotifier {
 
   bool loading = true;
   bool saving = false;
+
+  /// What went wrong, worded for the user.
   String? error;
 
-  /// True once [load] has read the product (edit mode) or [initCreate] has
-  /// set up a blank one (create mode). The screen shows the form only then;
-  /// otherwise it shows [error] with a retry instead of an empty form that
-  /// looks like "create new".
+  /// Whether there is a product to show in the form.
+  ///
+  /// True once [load] has read one or [initCreate] has set up a blank one.
+  /// Until then the screen shows [error] with a retry, so a failed load never
+  /// looks like an empty "create" form.
   bool recordLoaded = false;
 
   bool get isCreateMode => productId == null;
 
-  /// `fields_get` of the model the form reads/creates, keyed by field name.
-  /// Null until fetched, or if fetching it failed.
+  /// The `fields_get` answer for the model the form uses, by field name.
+  ///
+  /// Null until fetched, or when fetching it failed.
   Map<String, dynamic>? _fieldsInfo;
 
   bool get hasTaxesField => _hasField('taxes_id');
+
+  /// Whether the server lets the product's currency be set. In standard Odoo it
+  /// follows the company.
+  bool get canEditCurrency => _isWritable('currency_id');
 
   /// Whether the server can mark a new product as tracking its stock.
   bool get canTrackInventory =>
       _hasField('is_storable') || _typeSelection.contains('product');
 
+  /// The values the server allows for the product's `type`.
   List<String> get _typeSelection {
     final type = _fieldsInfo?['type'];
     final selection = type is Map ? type['selection'] : null;
@@ -90,17 +100,25 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     ];
   }
 
-  // Labels of the record's many2one values, for when the record's value is
-  // not among the options fetched for a dropdown (they are capped).
+  /// The category's name, for when the capped dropdown options don't include
+  /// it.
   String? _categLabel;
+
+  /// The same as [_categLabel], for the unit of measure.
   String? _uomLabel;
+
+  /// The same as [_categLabel], for the currency.
   String? _currencyLabel;
 
   Uint8List? _imageBytes;
+
+  /// The base64 text [_imageBytes] was decoded from.
   String? _imageBytesSource;
 
-  /// [imageBase64] decoded once, rather than on every rebuild of the form
-  /// (which would also hand the image widget a new provider each keystroke).
+  /// [imageBase64] decoded; null when empty or invalid.
+  ///
+  /// Decoded once per image. Decoding on every rebuild would hand the image
+  /// widget a new provider on each keystroke.
   Uint8List? get imageBytes {
     final b64 = imageBase64;
     if (b64 == null || b64.isEmpty) return null;
@@ -115,6 +133,7 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     return _imageBytes;
   }
 
+  /// The values last loaded or saved; [save] sends only what differs.
   String _origName = '';
   String _origSku = '';
   String _origBarcode = '';
@@ -146,7 +165,7 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     if (!_doubleEquals(leadTime, _origLeadTime)) return true;
     if (categId != _origCategId) return true;
     if (uomId != _origUomId) return true;
-    if (currencyId != _origCurrencyId) return true;
+    if (canEditCurrency && currencyId != _origCurrencyId) return true;
     if (!_sameIds(taxes, _origTaxes)) return true;
     if (isActive != _origIsActive) return true;
     if (saleOk != _origSaleOk) return true;
@@ -159,16 +178,17 @@ class InventoryProductEditViewModel extends ChangeNotifier {
   bool get requiredFieldsFilled =>
       name.trim().isNotEmpty && categId != null && uomId != null;
 
-  /// A new product only needs its required fields; an existing one also
-  /// needs something to have changed.
+  /// Whether Save is enabled.
+  ///
+  /// A new product only needs its required fields; an existing one also needs a
+  /// change.
   bool get canSave =>
       !saving &&
       recordLoaded &&
       requiredFieldsFilled &&
       (isCreateMode || hasUnsavedChanges);
 
-  /// Fields read for the form. Anything the server lacks is dropped before
-  /// the read (see the class doc).
+  /// Fields read for the form. Those the server lacks are left out of the read.
   static const List<String> readFields = [
     'name',
     'default_code',
@@ -190,8 +210,8 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     'image_1920',
   ];
 
-  /// What every database with the `product` app has, used when `fields_get`
-  /// itself could not be fetched.
+  /// Fields every database with the `product` app has, used when `fields_get`
+  /// fails.
   static const Set<String> _coreProductFields = {
     'name',
     'default_code',
@@ -212,14 +232,16 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     'type',
   };
 
+  /// Whether the server has [field].
   bool _hasField(String field) {
     final info = _fieldsInfo;
     if (info == null) return _coreProductFields.contains(field);
     return info.containsKey(field);
   }
 
-  /// Whether [field] can be sent in a create/write. Computed fields without
-  /// an inverse (`currency_id`) come back `readonly` and are skipped.
+  /// Whether [field] can be sent in a create or write.
+  ///
+  /// Computed fields without an inverse, such as `currency_id`, are read-only.
   bool _isWritable(String field) {
     final info = _fieldsInfo;
     if (info == null) {
@@ -230,11 +252,13 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     return !(meta is Map && meta['readonly'] == true);
   }
 
+  /// [vals] without the fields the server would refuse.
   Map<String, dynamic> _writable(Map<String, dynamic> vals) => {
     for (final entry in vals.entries)
       if (_isWritable(entry.key)) entry.key: entry.value,
   };
 
+  /// Fetches the field definitions of [model] into [_fieldsInfo].
   Future<void> _fetchFieldsInfo(String model) async {
     try {
       final res = await _callKw({
@@ -293,8 +317,7 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Sets the form up for a new product, prefilled with the server's own
-  /// defaults (unit of measure, sales taxes, flags).
+  /// Sets the form up for a new product, prefilled with the server's defaults.
   Future<void> initCreate() async {
     productId = null;
     templateId = null;
@@ -338,11 +361,11 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Odoo sends `false` for an empty text field; `toString()` on that
-  /// would show the word "false" in the form.
+  /// The text of [v]; Odoo sends `false` for an empty text field.
   static String _text(dynamic v) =>
       (v == null || v == false) ? '' : v.toString();
 
+  /// Fills the form from a `read` row and remembers it as the original.
   void _parseProductData(Map<String, dynamic> m) {
     name = _text(m['name']).trim();
     sku = _text(m['default_code']).trim();
@@ -373,6 +396,7 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     _snapshotOriginals();
   }
 
+  /// Fills the form from a `default_get` answer.
   void _parseDefaults(Map<String, dynamic> d) {
     if (d.containsKey('categ_id')) categId = _m2oId(d['categ_id']);
     if (d.containsKey('uom_id')) uomId = _m2oId(d['uom_id']);
@@ -384,6 +408,7 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     listPrice = _toDouble(d['list_price']) ?? listPrice;
   }
 
+  /// Makes the current values the ones later changes are compared with.
   void _snapshotOriginals() {
     _origName = name;
     _origSku = sku;
@@ -405,6 +430,7 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     _origTrackInventory = trackInventory;
   }
 
+  /// Fetches the options of every dropdown.
   Future<void> _loadDropdownOptions() async {
     await Future.wait([
       _fetchCategories(),
@@ -414,9 +440,10 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     ]);
   }
 
-  /// Makes sure the record's own category, unit, currency and taxes are
-  /// among the dropdown options, so they show by name rather than as a bare
-  /// id when they fall outside the (capped) option lists.
+  /// Adds the record's own category, unit, currency and taxes to the options.
+  ///
+  /// The option lists are capped, and a value missing from them would show as a
+  /// bare id.
   Future<void> _ensureSelectedOptions() async {
     void ensure(List<Map<String, String>> options, int? id, String? label) {
       if (id == null) return;
@@ -451,6 +478,7 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     }
   }
 
+  /// A dropdown option from an `account.tax` row.
   static Map<String, String> _taxOption(dynamic r) => {
     'value': r['id'].toString(),
     'label': '${r['name']} (${r['amount'] ?? 0}%)',
@@ -463,7 +491,7 @@ class InventoryProductEditViewModel extends ChangeNotifier {
         'method': 'search_read',
         'args': [],
         'kwargs': {
-          // The full path, so sub-categories that share a name stay apart.
+          // The full path tells sub-categories with the same name apart.
           'fields': ['id', 'name', 'complete_name'],
           'order': 'name ASC',
           'limit': 200,
@@ -546,6 +574,7 @@ class InventoryProductEditViewModel extends ChangeNotifier {
               (r) => {
                 'value': r['id'].toString(),
                 'label': '${r['name']} (${r['symbol']})',
+                if (r['symbol'] is String) 'symbol': r['symbol'] as String,
               },
             )
             .toList();
@@ -641,6 +670,18 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The symbol of the product's currency, such as "€".
+  ///
+  /// Null until the currencies have loaded, or when the currency has none.
+  String? get currencySymbol {
+    final value = currencyId?.toString();
+    if (value == null) return null;
+    for (final opt in currencyOptions) {
+      if (opt['value'] == value) return opt['symbol'];
+    }
+    return null;
+  }
+
   void setCurrency(int? id) {
     currencyId = id;
     notifyListeners();
@@ -671,8 +712,9 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Creates the product (create mode) or writes the changed fields back to
-  /// the product that was loaded (edit mode).
+  /// Creates the product, or writes the changed fields back to the loaded one.
+  ///
+  /// Returns false and sets [error] on failure.
   Future<bool> save() async {
     saving = true;
     error = null;
@@ -699,111 +741,97 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     }
   }
 
+  /// Trimmed text, or `false`, which clears a field in Odoo.
   static dynamic _textOrFalse(String v) => v.trim().isEmpty ? false : v.trim();
 
-  /// Writes only what changed, each field on the record that owns it:
-  /// variant-level fields (internal reference, barcode, cost, weight,
-  /// volume, image) on the `product.product`, the rest on its template.
-  /// Unchanged values are never re-sent, so opening and saving a product
-  /// cannot round its prices or trip Odoo's checks on fields like the unit
-  /// of measure.
+  /// Writes only what changed, in one call, then archives or unarchives.
+  ///
+  /// Everything goes to the `product.product`, which passes the fields of its
+  /// template on. Two writes could leave the product half saved. Unchanged
+  /// values must not be sent: that could round a price or trip Odoo's checks on
+  /// fields such as the unit of measure.
   Future<void> _write() async {
-    final variantVals = <String, dynamic>{};
-    final templateVals = <String, dynamic>{};
+    final vals = <String, dynamic>{};
 
-    if (sku.trim() != _origSku) variantVals['default_code'] = _textOrFalse(sku);
+    if (sku.trim() != _origSku) vals['default_code'] = _textOrFalse(sku);
     if (barcode.trim() != _origBarcode.trim()) {
-      variantVals['barcode'] = _textOrFalse(barcode);
+      vals['barcode'] = _textOrFalse(barcode);
     }
     if (!_doubleEquals(standardPrice, _origStandardPrice)) {
-      variantVals['standard_price'] = standardPrice ?? 0.0;
+      vals['standard_price'] = standardPrice ?? 0.0;
     }
     if (!_doubleEquals(weight, _origWeight)) {
-      variantVals['weight'] = weight ?? 0.0;
+      vals['weight'] = weight ?? 0.0;
     }
     if (!_doubleEquals(volume, _origVolume)) {
-      variantVals['volume'] = volume ?? 0.0;
+      vals['volume'] = volume ?? 0.0;
     }
     if (imageBase64 != _origImageBase64) {
-      variantVals['image_1920'] =
-          (imageBase64 != null && imageBase64!.isNotEmpty)
+      vals['image_1920'] = (imageBase64 != null && imageBase64!.isNotEmpty)
           ? imageBase64
           : false;
     }
-    if (isActive != _origIsActive) {
-      variantVals['active'] = isActive;
-      templateVals['active'] = isActive;
-    }
 
     if (name.trim() != _origName.trim() && name.trim().isNotEmpty) {
-      templateVals['name'] = name.trim();
+      vals['name'] = name.trim();
     }
     if (description != _origDescription) {
-      templateVals['description_sale'] = description.isNotEmpty
-          ? description
-          : false;
+      vals['description_sale'] = description.isNotEmpty ? description : false;
     }
     if (!_doubleEquals(listPrice, _origListPrice)) {
-      templateVals['list_price'] = listPrice ?? 0.0;
+      vals['list_price'] = listPrice ?? 0.0;
     }
     if (!_doubleEquals(leadTime, _origLeadTime)) {
-      templateVals['sale_delay'] = (leadTime ?? 0).round();
+      vals['sale_delay'] = (leadTime ?? 0).round();
     }
-    if (categId != _origCategId) templateVals['categ_id'] = categId ?? false;
-    if (uomId != _origUomId && uomId != null) templateVals['uom_id'] = uomId;
+    if (categId != _origCategId) vals['categ_id'] = categId ?? false;
+    if (uomId != _origUomId && uomId != null) vals['uom_id'] = uomId;
     if (!_sameIds(taxes, _origTaxes)) {
-      templateVals['taxes_id'] = [
+      vals['taxes_id'] = [
         [6, 0, taxes],
       ];
     }
-    if (saleOk != _origSaleOk) templateVals['sale_ok'] = saleOk;
+    if (saleOk != _origSaleOk) vals['sale_ok'] = saleOk;
     if (purchaseOk != _origPurchaseOk) {
-      templateVals['purchase_ok'] = purchaseOk;
+      vals['purchase_ok'] = purchaseOk;
     }
 
-    final variantWrite = _writable(variantVals);
-    final templateWrite = _writable(templateVals);
+    if (canEditCurrency && currencyId != _origCurrencyId) {
+      vals['currency_id'] = currencyId ?? false;
+    }
 
-    if (variantWrite.isNotEmpty) {
+    final toWrite = _writable(vals);
+    if (toWrite.isNotEmpty) {
       await _callKw({
         'model': 'product.product',
         'method': 'write',
         'args': [
           [productId],
-          variantWrite,
+          toWrite,
         ],
         'kwargs': {},
       });
     }
 
-    if (templateWrite.isNotEmpty) {
-      final tmplId = templateId;
-      if (tmplId != null) {
-        await _callKw({
-          'model': 'product.template',
-          'method': 'write',
-          'args': [
-            [tmplId],
-            templateWrite,
-          ],
-          'kwargs': {},
-        });
-      } else {
-        // No template id came back: the variant delegates template fields
-        // to its template itself.
-        await _callKw({
-          'model': 'product.product',
-          'method': 'write',
-          'args': [
-            [productId],
-            templateWrite,
-          ],
-          'kwargs': {},
-        });
-      }
-    }
+    if (isActive == _origIsActive) return;
+    // The rest is saved by now. If Odoo refuses the archiving, only that is
+    // left to try again.
+    final wasActive = _origIsActive;
+    _snapshotOriginals();
+    _origIsActive = wasActive;
+    // Archives the template only when no other variant is active, which writing
+    // `active` on it would not.
+    await _callKw({
+      'model': 'product.product',
+      'method': isActive ? 'action_unarchive' : 'action_archive',
+      'args': [
+        [productId],
+      ],
+      'kwargs': {},
+    });
   }
 
+  /// Creates the template and keeps its id in [createdTemplateId].
   Future<void> _create() async {
     final vals = <String, dynamic>{
       'name': name.trim(),
@@ -828,8 +856,7 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     };
 
     if (_hasField('is_storable')) {
-      // Odoo 18+: a stock-tracked product is a "Goods" product flagged
-      // storable.
+      // On Odoo 18+ a stock-tracked product is "Goods" flagged storable.
       vals['is_storable'] = trackInventory;
     } else if (_typeSelection.contains('product')) {
       vals['type'] = trackInventory ? 'product' : 'consu';
@@ -849,11 +876,9 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     }
   }
 
-  String _getUserFriendlyErrorMessage(dynamic error, {String action = 'save'}) {
-    final errorString = error.toString().toLowerCase();
-
-    if (errorString.contains('accesserror') ||
-        errorString.contains('access denied')) {
+  /// Turns a server or network [error] into a message for the user.
+  String _getUserFriendlyErrorMessage(Object error, {String action = 'save'}) {
+    if (OdooErrorMapper.textOf(error).contains('AccessError')) {
       switch (action) {
         case 'create':
           return 'You don\'t have permission to create products.';
@@ -863,42 +888,10 @@ class InventoryProductEditViewModel extends ChangeNotifier {
           return 'You don\'t have permission to edit this product.';
       }
     }
-    if (errorString.contains('missingerror') ||
-        errorString.contains('does not exist')) {
-      return 'This product no longer exists or has been deleted.';
-    }
-    if (errorString.contains('validationerror')) {
-      if (errorString.contains('barcode')) {
-        return 'Invalid barcode or barcode already exists.';
-      }
-      if (errorString.contains('name')) {
-        return 'Product name is required.';
-      }
-      return 'Please check your input data.';
-    }
-    if (errorString.contains('duplicate') || errorString.contains('unique')) {
-      return 'A product with this barcode already exists.';
-    }
-    if (errorString.contains('socketexception') ||
-        errorString.contains('connection') ||
-        errorString.contains('timeout')) {
-      return 'Network error. Please check your connection and try again.';
-    }
-    if (errorString.contains('session') ||
-        errorString.contains('authentication')) {
-      return 'Session expired. Please log in again.';
-    }
-
-    switch (action) {
-      case 'load':
-        return 'Failed to load product: ${error.toString()}';
-      case 'create':
-        return 'Failed to create product: ${error.toString()}';
-      default:
-        return 'Failed to save: ${error.toString()}';
-    }
+    return OdooErrorMapper.toUserMessage(error);
   }
 
+  /// The number in [v]; null when empty (`false`) or not a number.
   double? _toDouble(dynamic v) {
     if (v == null || v == false) return null;
     if (v is num) return v.toDouble();
@@ -911,13 +904,14 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     return (a - b).abs() < 1e-9;
   }
 
-  /// Many2many ids compared as sets: the order the server returns them in
+  /// Compares many2many ids as sets, since the order the server returns them in
   /// is not a change.
   bool _sameIds(List<int> a, List<int> b) {
     if (a.length != b.length) return false;
     return a.toSet().containsAll(b);
   }
 
+  /// The id of a many2one, sent as `[id, name]`, a map or a bare id.
   int? _m2oId(dynamic v) {
     if (v == null || v == false) return null;
     if (v is List && v.isNotEmpty) return v.first as int;
@@ -926,6 +920,7 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     return null;
   }
 
+  /// The name of a many2one, or null when it was sent without one.
   String? _m2oLabel(dynamic v) {
     if (v is List && v.length > 1) return v[1]?.toString();
     if (v is Map) return (v['display_name'] ?? v['name'])?.toString();
@@ -939,8 +934,9 @@ class InventoryProductEditViewModel extends ChangeNotifier {
     return [];
   }
 
-  /// Ids out of a `default_get` x2many value: plain ids, or `(6, 0, ids)` /
-  /// `(4, id)` commands.
+  /// The ids in a `default_get` x2many value.
+  ///
+  /// It may hold plain ids, or `(6, 0, ids)` and `(4, id)` commands.
   List<int> _commandIds(dynamic v) {
     if (v is! List) return [];
     final ids = <int>[];

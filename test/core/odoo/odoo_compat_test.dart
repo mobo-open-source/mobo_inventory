@@ -47,7 +47,10 @@ void main() {
     });
 
     test('action_id is self-writable only before Odoo 20', () {
-      expect(const OdooCompat(19).userSelfWritableFields, contains('action_id'));
+      expect(
+        const OdooCompat(19).userSelfWritableFields,
+        contains('action_id'),
+      );
       expect(
         const OdooCompat(20).userSelfWritableFields,
         isNot(contains('action_id')),

@@ -3,11 +3,10 @@ import 'package:go_router/go_router.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:provider/provider.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../shared/widgets/section_heading_divider.dart';
 import '../providers/warehouse_detail_provider.dart';
 
-/// A screen displaying the comprehensive profile and configuration of a warehouse.
-///
-/// Shows key details such as short name, company association, and physical address.
+/// Details of one warehouse: name, short name, company and address.
 class WarehouseDetailScreen extends StatefulWidget {
   final int warehouseId;
   const WarehouseDetailScreen({super.key, required this.warehouseId});
@@ -16,6 +15,7 @@ class WarehouseDetailScreen extends StatefulWidget {
   State<WarehouseDetailScreen> createState() => _WarehouseDetailScreenState();
 }
 
+/// Loads the warehouse when the screen opens and when it is pulled down.
 class _WarehouseDetailScreenState extends State<WarehouseDetailScreen> {
   Future<void> _load() async {
     await context.read<WarehouseDetailProvider>().load(widget.warehouseId);
@@ -93,7 +93,7 @@ class _WarehouseDetailScreenState extends State<WarehouseDetailScreen> {
                         color: scheme.tertiaryContainer,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: scheme.tertiary.withOpacity(0.35),
+                          color: scheme.tertiary.withValues(alpha: 0.35),
                         ),
                       ),
                       child: Row(
@@ -126,7 +126,7 @@ class _WarehouseDetailScreenState extends State<WarehouseDetailScreen> {
                           color: scheme.onSurface,
                         ),
                       ),
-                      const SizedBox(height: 16),
+                      const SectionHeadingDivider(gapBelow: 16, bleed: 20),
                       _buildDetailRow(
                         'Name',
                         name.isEmpty ? '-' : name,
@@ -153,7 +153,7 @@ class _WarehouseDetailScreenState extends State<WarehouseDetailScreen> {
                           color: scheme.onSurface,
                         ),
                       ),
-                      const SizedBox(height: 16),
+                      const SectionHeadingDivider(gapBelow: 16, bleed: 20),
                       _buildDetailRow(
                         'Company',
                         company.isEmpty ? '-' : company,

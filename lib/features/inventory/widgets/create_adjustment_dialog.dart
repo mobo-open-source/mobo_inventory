@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:loading_animation_widget/loading_animation_widget.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/decimal_input.dart';
 import '../../../shared/widgets/forms/mobo_search_dropdown_field.dart';
 import '../utils/inventory_access.dart';
 
@@ -9,8 +11,10 @@ class CreateAdjustmentResult {
   final int locationId;
   final double countedQuantity;
 
-  /// Whether to apply the count right away. False for a user who may record
-  /// counts but not apply them; a stock manager applies it later.
+  /// Whether to apply the count right away.
+  ///
+  /// False for a user who may record counts but not apply them; a stock manager
+  /// applies it later.
   final bool apply;
 
   const CreateAdjustmentResult({
@@ -20,31 +24,38 @@ class CreateAdjustmentResult {
   });
 }
 
-/// "Create Inventory Adjustment": pick an internal location and the counted
-/// quantity, then create and apply the count. A user without the right to
-/// apply adjustments gets "Save Count" instead, which records the count for
-/// a stock manager to apply.
+/// Asks for an internal location and a counted quantity, then creates the count
+/// and applies it.
 ///
-/// Laid out for short screens: the title bar and the Cancel / Create & Apply
-/// footer stay on the dialog surface while the fields scroll between them,
-/// and when even that does not fit (a landscape phone with the keyboard up)
-/// the whole dialog scrolls as one. The footer never renders outside the
-/// dialog. Pops a [CreateAdjustmentResult], or null when cancelled.
+/// A user who may not apply adjustments gets "Save Count" instead, which leaves
+/// the count for a stock manager.
+///
+/// The title and footer stay pinned while the fields scroll. When even that
+/// does not fit (a landscape phone with the keyboard up), the whole dialog
+/// scrolls. Pops a [CreateAdjustmentResult], or null when cancelled.
 class CreateAdjustmentDialog extends StatefulWidget {
   /// `stock.location` rows with `id` and `complete_name` / `name`.
   final List<Map<String, dynamic>> locations;
   final int? initialLocationId;
 
+  /// Saves the count while the dialog stays open and its button shows progress.
+  ///
+  /// The dialog pops its result once this completes.
+  final Future<void> Function(CreateAdjustmentResult result)? onSubmit;
+
   const CreateAdjustmentDialog({
     super.key,
     required this.locations,
     this.initialLocationId,
+    this.onSubmit,
   });
 
+  /// Opens the dialog. Tapping outside does not close it.
   static Future<CreateAdjustmentResult?> show(
     BuildContext context, {
     required List<Map<String, dynamic>> locations,
     int? initialLocationId,
+    Future<void> Function(CreateAdjustmentResult result)? onSubmit,
   }) {
     return showDialog<CreateAdjustmentResult>(
       context: context,
@@ -52,6 +63,7 @@ class CreateAdjustmentDialog extends StatefulWidget {
       builder: (_) => CreateAdjustmentDialog(
         locations: locations,
         initialLocationId: initialLocationId,
+        onSubmit: onSubmit,
       ),
     );
   }
@@ -60,19 +72,23 @@ class CreateAdjustmentDialog extends StatefulWidget {
   State<CreateAdjustmentDialog> createState() => _CreateAdjustmentDialogState();
 }
 
+/// Holds the chosen location, the typed quantity and the saving state.
 class _CreateAdjustmentDialogState extends State<CreateAdjustmentDialog> {
   static const double _maxWidth = 480;
   static const double _buttonHeight = 48;
 
-  /// Below this the pinned title + footer would leave the fields no room,
-  /// so everything scrolls together instead.
+  /// Below this height the pinned title and footer would leave the fields no
+  /// room, so everything scrolls together.
   static const double _minHeightForPinnedChrome = 260;
 
   final TextEditingController _qtyController = TextEditingController();
   int? _locationId;
   String? _qtyError;
 
-  /// Refreshed on every build from the user's access rights.
+  /// True while [CreateAdjustmentDialog.onSubmit] runs.
+  bool _saving = false;
+
+  /// Whether the user may apply counts; refreshed on every build.
   bool _canApply = true;
 
   @override
@@ -103,10 +119,12 @@ class _CreateAdjustmentDialogState extends State<CreateAdjustmentDialog> {
     return 'Location';
   }
 
-  double? get _parsedQty =>
-      double.tryParse(_qtyController.text.trim().replaceAll(',', '.'));
+  /// The typed quantity; a comma works as the decimal separator too.
+  double? get _parsedQty => parseDecimalInput(_qtyController.text);
 
-  void _submit() {
+  /// Checks the quantity, runs [CreateAdjustmentDialog.onSubmit] and closes.
+  Future<void> _submit() async {
+    if (_saving) return;
     final qty = _parsedQty;
     final locationId = _locationId;
     if (qty == null || qty < 0) {
@@ -114,13 +132,21 @@ class _CreateAdjustmentDialogState extends State<CreateAdjustmentDialog> {
       return;
     }
     if (locationId == null) return;
-    Navigator.of(context).pop(
-      CreateAdjustmentResult(
-        locationId: locationId,
-        countedQuantity: qty,
-        apply: _canApply,
-      ),
+    final result = CreateAdjustmentResult(
+      locationId: locationId,
+      countedQuantity: qty,
+      apply: _canApply,
     );
+    final onSubmit = widget.onSubmit;
+    if (onSubmit != null) {
+      setState(() => _saving = true);
+      try {
+        await onSubmit(result);
+      } finally {
+        if (mounted) setState(() => _saving = false);
+      }
+    }
+    if (mounted) Navigator.of(context).pop(result);
   }
 
   @override
@@ -131,7 +157,6 @@ class _CreateAdjustmentDialogState extends State<CreateAdjustmentDialog> {
     final isLandscape = media.orientation == Orientation.landscape;
 
     return Dialog(
-      // §19: fully rounded, flat.
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadius.pill),
       ),
@@ -140,9 +165,8 @@ class _CreateAdjustmentDialogState extends State<CreateAdjustmentDialog> {
       surfaceTintColor: Colors.transparent,
       backgroundColor: isDark ? AppTheme.darkSurface : Colors.white,
       clipBehavior: Clip.antiAlias,
-      // Tighter insets than the 40/24 default so the buttons get room on a
-      // narrow phone and the dialog gets height in landscape. The Dialog
-      // itself adds the keyboard inset to these.
+      // Tighter than the default, for narrow phones and landscape. The Dialog
+      // itself adds the keyboard inset.
       insetPadding: EdgeInsets.symmetric(
         horizontal: isLandscape ? 24 : 20,
         vertical: isLandscape ? 12 : 24,
@@ -201,7 +225,7 @@ class _CreateAdjustmentDialogState extends State<CreateAdjustmentDialog> {
               Icons.close,
               color: isDark ? Colors.white70 : Colors.black54,
             ),
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed: _saving ? null : () => Navigator.of(context).pop(),
           ),
         ],
       ),
@@ -242,12 +266,12 @@ class _CreateAdjustmentDialogState extends State<CreateAdjustmentDialog> {
     );
   }
 
-  /// §6 quantity field: label above, filled field, primary focus ring.
+  /// The quantity field with its label and error line.
   Widget _buildQuantityField(bool isDark) {
     final hasError = _qtyError != null;
     OutlineInputBorder border(Color? color, double width) => OutlineInputBorder(
       borderSide: color == null
-          ? BorderSide.none
+          ? AppTheme.restingBorderSide(isDark)
           : BorderSide(color: color, width: width),
       borderRadius: BorderRadius.circular(AppRadius.segment),
     );
@@ -274,7 +298,7 @@ class _CreateAdjustmentDialogState extends State<CreateAdjustmentDialog> {
             if (_qtyError != null) setState(() => _qtyError = null);
           },
           onTapOutside: (_) {
-            // §6: an emptied quantity reads back as 0.0 rather than blank.
+            // An emptied quantity becomes 0.0 rather than staying blank.
             if (_qtyController.text.trim().isEmpty) {
               _qtyController.text = '0.0';
             }
@@ -305,7 +329,6 @@ class _CreateAdjustmentDialogState extends State<CreateAdjustmentDialog> {
             ),
           ),
         ),
-        // §6: custom error line, not the field's own errorText.
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 200),
           child: hasError
@@ -326,8 +349,10 @@ class _CreateAdjustmentDialogState extends State<CreateAdjustmentDialog> {
     );
   }
 
-  /// §5 two-button footer. Labels stay on one line and scale down to fit
-  /// instead of wrapping.
+  /// The single full-width action.
+  ///
+  /// There is no Cancel: the × in the title bar closes the dialog. The label
+  /// scales down to fit instead of wrapping.
   Widget _buildFooter() {
     Widget label(String text) => FittedBox(
       fit: BoxFit.scaleDown,
@@ -351,37 +376,42 @@ class _CreateAdjustmentDialogState extends State<CreateAdjustmentDialog> {
           Expanded(
             child: SizedBox(
               height: _buttonHeight,
-              child: OutlinedButton(
-                key: const ValueKey('adjustmentCancelButton'),
-                onPressed: () => Navigator.of(context).pop(),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppTheme.primaryColor,
-                  side: const BorderSide(
-                    color: AppTheme.primaryColor,
-                    width: 1.5,
-                  ),
-                  shape: shape,
-                  padding: padding,
-                ),
-                child: label('Cancel'),
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: SizedBox(
-              height: _buttonHeight,
               child: ElevatedButton(
                 key: const ValueKey('adjustmentApplyButton'),
-                onPressed: _locationId == null ? null : _submit,
+                onPressed: _locationId == null || _saving ? null : _submit,
                 style: ElevatedButton.styleFrom(
                   elevation: 0,
                   backgroundColor: AppTheme.primaryColor,
                   foregroundColor: Colors.white,
+                  // Grey is for no location picked, not for a save in progress.
+                  disabledBackgroundColor: _saving
+                      ? AppTheme.primaryColor
+                      : AppTheme.disabledButtonFillFor(
+                          Theme.of(context).brightness == Brightness.dark,
+                        ),
+                  disabledForegroundColor: _saving
+                      ? Colors.white
+                      : AppTheme.disabledButtonText,
                   shape: shape,
                   padding: padding,
                 ),
-                child: label(_canApply ? 'Create & Apply' : 'Save Count'),
+                child: _saving
+                    ? Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          LoadingAnimationWidget.staggeredDotsWave(
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Flexible(
+                            child: label(
+                              _canApply ? 'Applying...' : 'Saving...',
+                            ),
+                          ),
+                        ],
+                      )
+                    : label(_canApply ? 'Create & Apply' : 'Save Count'),
               ),
             ),
           ),

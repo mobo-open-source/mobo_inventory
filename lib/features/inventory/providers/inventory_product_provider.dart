@@ -1,22 +1,28 @@
 import 'package:flutter/material.dart';
 import '../../../core/exceptions/odoo_error_mapper.dart';
+import '../../../core/odoo/odoo_search_filters.dart';
 import '../../../core/services/odoo_metadata_service.dart';
 import '../models/inventory_product.dart';
 import '../services/inventory_product_service.dart';
 import '../services/inventory_group_service.dart';
+import '../services/product_search_filters_service.dart';
 import '../../../core/services/odoo_session_manager.dart';
 import '../../../core/services/connectivity_service.dart';
 
-/// Provider for managing the state of inventory products, including filtering and pagination.
+/// Holds the product list: its search, filters, grouping and paging.
 class InventoryProductProvider with ChangeNotifier {
   final InventoryProductService _service;
   final InventoryGroupService _groupService;
+  final ProductSearchFiltersService _searchFiltersService;
 
   InventoryProductProvider({
     InventoryProductService? service,
     InventoryGroupService? groupService,
+    ProductSearchFiltersService? searchFiltersService,
   }) : _service = service ?? InventoryProductService(),
-       _groupService = groupService ?? InventoryGroupService();
+       _groupService = groupService ?? InventoryGroupService(),
+       _searchFiltersService =
+           searchFiltersService ?? ProductSearchFiltersService();
 
   List<InventoryProduct> _products = [];
   bool _isLoading = false;
@@ -29,23 +35,36 @@ class InventoryProductProvider with ChangeNotifier {
   String? _error;
   bool _hasLoadedOnce = false;
 
-  /// Counts the list fetches (a search, a page) and the group-summary fetches
-  /// started. A fetch that is no longer the latest when its answer arrives —
-  /// a slow search overtaken by the next one — is dropped, so it cannot
-  /// overwrite what the newer one loaded.
+  /// Number of the latest list fetch started (a search, a filter or a page).
+  ///
+  /// An answer whose number is no longer the latest is dropped, so a slow
+  /// search cannot overwrite the result of a newer one.
   int _listSeq = 0;
+
+  /// The same as [_listSeq], for the group summary.
   int _groupSeq = 0;
 
   String _currentSearchQuery = '';
-  List<String> _selectedCategories = [];
-  bool? _inStockOnly;
-  String? _productType;
+
+  /// The filters of Odoo's Products search; null until they load.
+  OdooSearchFilters? _searchFilters;
+  Future<void>? _loadingSearchFilters;
+
+  /// Names of the applied [searchFilters].
+  ///
+  /// They start as the action's defaults (Goods on 18+) once the filters load,
+  /// unless the user has chosen meanwhile.
+  Set<String> _activeFilters = const {};
+
+  /// Whether the default filters still have to be applied.
+  bool _defaultFiltersPending = true;
+
+  /// Counts account changes (see [resetState]), so filters still loading for
+  /// the previous account are dropped.
+  int _accountGeneration = 0;
+
   bool? _isStorable;
-  bool? _availableInPos;
-  bool? _saleOk;
-  bool? _purchaseOk;
   bool? _hasActivityException;
-  bool? _isActive = true;
   bool? _hasNegativeStock;
 
   Map<String, String> _groupByOptions = {};
@@ -53,22 +72,24 @@ class InventoryProductProvider with ChangeNotifier {
   bool _isGrouped = false;
   Map<String, int> _groupSummary = {};
   final Map<String, List<InventoryProduct>> _loadedGroups = {};
-  // Group label -> the Odoo domain that selects that group's products.
+
+  bool _isLoadingGroups = false;
+  String? _groupError;
+
+  /// Groups whose products could not be loaded.
+  final Set<String> _failedGroups = {};
+
+  /// The Odoo domain that selects each group's products, by group label.
   final Map<String, List<dynamic>> _groupDomains = {};
 
-  /// Category id -> full path; [_categories] are its labels.
-  Map<int, String> _categoryMap = {};
-  List<String> _categories = [];
-
-  /// `product.product.type` as the server defines it (value -> label): Odoo
-  /// 18 replaced Storable / Consumable with Goods (`consu`) and added Combo.
+  /// The product types as the server names them (value to label).
+  ///
+  /// Odoo 18 replaced Storable and Consumable with Goods (`consu`) and added
+  /// Combo.
   Map<String, String> _typeOptions = {};
 
-  /// Odoo 18+ marks a storable product with `is_storable`.
+  /// Whether the server has `is_storable`, which Odoo 18 introduced.
   bool _hasStorableField = false;
-
-  /// `available_in_pos` only exists with the Point of Sale app installed.
-  bool _hasPosField = false;
 
   List<InventoryProduct> get products => _products;
   bool get isLoading => _isLoading;
@@ -77,46 +98,48 @@ class InventoryProductProvider with ChangeNotifier {
   String? get error => _error;
   bool get hasLoadedOnce => _hasLoadedOnce;
   bool get isOfflineCached => _isOfflineCached;
-  List<String> get categories => _categories;
   Map<String, String> get typeOptions => _typeOptions;
   bool get hasStorableField => _hasStorableField;
-  bool get hasPosField => _hasPosField;
 
-  /// The search the list (and the groups) are filtered by.
+  /// The filters of Odoo's Products search, in its sections.
+  ///
+  /// Empty until they load (see [loadSearchFilters]).
+  OdooSearchFilters get searchFilters =>
+      _searchFilters ?? OdooSearchFilters.empty;
+
+  /// Names of the applied [searchFilters].
+  Set<String> get activeFilters => _activeFilters;
+
+  /// The search text the list and the groups are filtered by.
   String get searchQuery => _currentSearchQuery;
 
-  List<int> get _selectedCategoryIds => [
-    for (final entry in _categoryMap.entries)
-      if (_selectedCategories.contains(entry.value)) entry.key,
-  ];
+  List<dynamic> get _filterDomain => searchFilters.domainFor(_activeFilters);
 
   List<dynamic> get _domain => InventoryProductService.buildDomain(
     searchQuery: _currentSearchQuery.isEmpty ? null : _currentSearchQuery,
-    categoryIds: _selectedCategoryIds,
-    inStockOnly: _inStockOnly,
-    productType: _productType,
+    filterDomain: _filterDomain,
     isStorable: _isStorable,
-    availableInPos: _availableInPos,
-    saleOk: _saleOk,
-    purchaseOk: _purchaseOk,
     hasActivityException: _hasActivityException,
-    isActive: _isActive,
     hasNegativeStock: _hasNegativeStock,
   );
   Map<String, String> get groupByOptions => _groupByOptions;
   String? get selectedGroupBy => _selectedGroupBy;
   bool get isGrouped => _isGrouped;
+
+  /// The number of products per group label.
   Map<String, int> get groupSummary => _groupSummary;
+
+  /// The products loaded so far per group label.
   Map<String, List<InventoryProduct>> get loadedGroups => _loadedGroups;
-  List<String> get selectedCategories => _selectedCategories;
-  bool? get inStockOnly => _inStockOnly;
-  String? get productType => _productType;
+  bool get isLoadingGroups => _isLoadingGroups;
+
+  /// Why the groups could not be loaded, or null.
+  String? get groupError => _groupError;
+
+  /// Whether the last load of [groupKey]'s products failed.
+  bool hasGroupFailed(String groupKey) => _failedGroups.contains(groupKey);
   bool? get isStorable => _isStorable;
-  bool? get availableInPos => _availableInPos;
-  bool? get saleOk => _saleOk;
-  bool? get purchaseOk => _purchaseOk;
   bool? get hasActivityException => _hasActivityException;
-  bool? get isActive => _isActive;
   bool? get hasNegativeStock => _hasNegativeStock;
 
   int get pageSize => _pageSize;
@@ -130,6 +153,7 @@ class InventoryProductProvider with ChangeNotifier {
   bool get canGoToPreviousPage => _currentPage > 0;
   bool get canGoToNextPage => (_currentPage + 1) * _pageSize < _totalProducts;
 
+  /// The pager's label, such as `1-40/250`.
   String getPaginationText() {
     if (_totalProducts == 0 && _products.isEmpty) return "0 items";
     if (_totalProducts == 0) return "${_products.length} items";
@@ -151,6 +175,7 @@ class InventoryProductProvider with ChangeNotifier {
     await _fetchSpecificPage();
   }
 
+  /// Fetches [currentPage] with the current filters.
   Future<void> _fetchSpecificPage() async {
     if (_isLoading) return;
 
@@ -173,15 +198,9 @@ class InventoryProductProvider with ChangeNotifier {
       final offset = _currentPage * _pageSize;
       final products = await _service.fetchProducts(
         searchQuery: _currentSearchQuery.isEmpty ? null : _currentSearchQuery,
-        categoryIds: _selectedCategoryIds,
-        inStockOnly: _inStockOnly,
-        productType: _productType,
+        filterDomain: _filterDomain,
         isStorable: _isStorable,
-        availableInPos: _availableInPos,
-        saleOk: _saleOk,
-        purchaseOk: _purchaseOk,
         hasActivityException: _hasActivityException,
-        isActive: _isActive,
         hasNegativeStock: _hasNegativeStock,
         limit: _pageSize,
         offset: offset,
@@ -190,48 +209,15 @@ class InventoryProductProvider with ChangeNotifier {
       if (seq != _listSeq) return;
       _products = products;
       _hasMoreData = products.length >= _pageSize;
-
-      try {
-        final maps = products
-            .map(
-              (p) => {
-                'id': p.id,
-                'name': p.name,
-                'displayname': p.displayname,
-                'default_code': p.defaultCode,
-                'barcode': p.barcode,
-                'qty_on_hand': p.qtyOnHand,
-                'qty_incoming': p.qtyIncoming,
-                'qty_outgoing': p.qtyOutgoing,
-                'qty_available': p.qtyAvailable,
-                'free_qty': p.freeQty,
-                'avg_cost': p.avgCost,
-                'total_value': p.totalValue,
-                'uom_id': p.uomId,
-                'categ_id': p.categId,
-                'image_small': p.imageSmall,
-              },
-            )
-            .toList();
-      } catch (_) {}
     } catch (e) {
       if (seq != _listSeq) return;
       if (e is NoInternetException || e is ServerUnreachableException) {
-        try {
-          _products = [];
-          _hasMoreData = false;
-          _error = OdooErrorMapper.toUserMessage(e);
-        } catch (_) {
-          _products = [];
-          _hasMoreData = false;
-          _error = OdooErrorMapper.toUserMessage(e);
-        }
-      } else {
-        _error = OdooErrorMapper.toUserMessage(e);
+        _products = [];
+        _hasMoreData = false;
       }
+      _error = OdooErrorMapper.toUserMessage(e);
     } finally {
-      // Only the latest fetch ends the loading: an older one finishing must
-      // not clear it while the newer is still on its way.
+      // An older fetch must not end the loading state of a newer one.
       if (seq == _listSeq) {
         _isLoading = false;
         _hasLoadedOnce = true;
@@ -240,36 +226,62 @@ class InventoryProductProvider with ChangeNotifier {
     }
   }
 
-  /// Replaces every list filter (null clears it) and reloads the first page.
-  Future<void> applyFilters({
-    List<String> categories = const [],
-    bool? inStockOnly,
-    String? productType,
-    bool? isStorable,
-    bool? availableInPos,
-    bool? saleOk,
-    bool? purchaseOk,
-    bool? isActive,
-  }) {
-    _selectedCategories = categories;
-    _inStockOnly = inStockOnly;
-    _productType = productType;
-    _isStorable = isStorable;
-    _availableInPos = availableInPos;
-    _saleOk = saleOk;
-    _purchaseOk = purchaseOk;
-    _isActive = isActive;
+  /// Loads the filters of Odoo's Products search, once per account.
+  ///
+  /// Calls made while a load is running share it. After a failure the next call
+  /// tries again.
+  Future<void> loadSearchFilters() {
+    if (_searchFilters != null) return Future.value();
+    final pending = _loadingSearchFilters;
+    if (pending != null) return pending;
+
+    final account = _accountGeneration;
+    late final Future<void> load;
+    load =
+        () async {
+          try {
+            final filters = await _searchFiltersService.fetch();
+            if (account != _accountGeneration) return;
+            _searchFilters = filters;
+            // The list opens with the action's default filter, as Odoo's does
+            // (Goods on 18+, Products before).
+            if (_defaultFiltersPending) {
+              _activeFilters = filters.defaults;
+              _defaultFiltersPending = false;
+            }
+            notifyListeners();
+          } catch (_) {
+            // The list loads without a filter, and the next call tries again.
+          }
+        }().whenComplete(() {
+          // Another account's load may have replaced this one meanwhile.
+          if (identical(_loadingSearchFilters, load)) {
+            _loadingSearchFilters = null;
+          }
+        });
+    _loadingSearchFilters = load;
+    return load;
+  }
+
+  /// Applies the [searchFilters] named in [filters], or none, and reloads the
+  /// first page.
+  Future<void> applyFilters({Set<String> filters = const {}}) {
+    _activeFilters = filters;
+    _defaultFiltersPending = false;
     return fetchProducts(forceRefresh: true);
   }
 
   /// Fetches the first page of products with the current filters.
   ///
-  /// Filters are only changed through [applyFilters] / [clearFilters], so a
-  /// search or a refresh keeps the ones applied.
+  /// Ignored while another load is running, unless [forceRefresh] is set. Only
+  /// [applyFilters] and [clearFilters] change the filters, so a search or a
+  /// refresh keeps them.
   Future<void> fetchProducts({
     String? searchQuery,
     bool forceRefresh = false,
   }) async {
+    // Even the first list must be fetched under the backend's default filter.
+    if (_searchFilters == null) await loadSearchFilters();
     if (forceRefresh) {
       _products = [];
       _isLoading = false;
@@ -295,15 +307,9 @@ class InventoryProductProvider with ChangeNotifier {
     try {
       final products = await _service.fetchProducts(
         searchQuery: _currentSearchQuery.isEmpty ? null : _currentSearchQuery,
-        categoryIds: _selectedCategoryIds,
-        inStockOnly: _inStockOnly,
-        productType: _productType,
+        filterDomain: _filterDomain,
         isStorable: _isStorable,
-        availableInPos: _availableInPos,
-        saleOk: _saleOk,
-        purchaseOk: _purchaseOk,
         hasActivityException: _hasActivityException,
-        isActive: _isActive,
         hasNegativeStock: _hasNegativeStock,
         limit: _pageSize,
         offset: 0,
@@ -311,15 +317,9 @@ class InventoryProductProvider with ChangeNotifier {
 
       final count = await _service.getProductCount(
         searchQuery: _currentSearchQuery.isEmpty ? null : _currentSearchQuery,
-        categoryIds: _selectedCategoryIds,
-        inStockOnly: _inStockOnly,
-        productType: _productType,
+        filterDomain: _filterDomain,
         isStorable: _isStorable,
-        availableInPos: _availableInPos,
-        saleOk: _saleOk,
-        purchaseOk: _purchaseOk,
         hasActivityException: _hasActivityException,
-        isActive: _isActive,
         hasNegativeStock: _hasNegativeStock,
       );
 
@@ -327,47 +327,14 @@ class InventoryProductProvider with ChangeNotifier {
       _products = products;
       _totalProducts = count;
       _hasMoreData = products.length >= _pageSize;
-
-      try {
-        final maps = products
-            .map(
-              (p) => {
-                'id': p.id,
-                'name': p.name,
-                'displayname': p.displayname,
-                'default_code': p.defaultCode,
-                'barcode': p.barcode,
-                'qty_on_hand': p.qtyOnHand,
-                'qty_incoming': p.qtyIncoming,
-                'qty_outgoing': p.qtyOutgoing,
-                'qty_available': p.qtyAvailable,
-                'free_qty': p.freeQty,
-                'avg_cost': p.avgCost,
-                'total_value': p.totalValue,
-                'uom_id': p.uomId,
-                'categ_id': p.categId,
-                'image_small': p.imageSmall,
-              },
-            )
-            .toList();
-      } catch (_) {}
     } catch (e) {
       if (seq != _listSeq) return;
       if (e is NoInternetException || e is ServerUnreachableException) {
-        try {
-          _products = [];
-          _totalProducts = 0;
-          _hasMoreData = false;
-          _error = OdooErrorMapper.toUserMessage(e);
-        } catch (_) {
-          _products = [];
-          _totalProducts = 0;
-          _hasMoreData = false;
-          _error = OdooErrorMapper.toUserMessage(e);
-        }
-      } else {
-        _error = OdooErrorMapper.toUserMessage(e);
+        _products = [];
+        _totalProducts = 0;
+        _hasMoreData = false;
       }
+      _error = OdooErrorMapper.toUserMessage(e);
     } finally {
       if (seq == _listSeq) {
         _isLoading = false;
@@ -377,27 +344,17 @@ class InventoryProductProvider with ChangeNotifier {
     }
   }
 
-  Future<void> fetchCategories() async {
-    try {
-      final hasCategory = await OdooMetadataService.hasModel(
-        'product.category',
-      );
-      if (!hasCategory) {
-        _categories = [];
-        notifyListeners();
-        return;
-      }
-      _categoryMap = await _service.fetchCategories();
-      _categories = _categoryMap.values.toList();
-      notifyListeners();
-    } catch (e) {}
-  }
-
+  /// Sets the field to group by, or none when null.
+  ///
+  /// Does not fetch the groups; call [fetchGroupSummary] next.
   void setGroupBy(String? groupBy) {
     _selectedGroupBy = groupBy;
     _isGrouped = groupBy != null;
     // A summary still on its way belongs to the old grouping.
     _groupSeq++;
+    _isLoadingGroups = false;
+    _groupError = null;
+    _failedGroups.clear();
     if (groupBy == null) {
       _groupSummary.clear();
       _groupDomains.clear();
@@ -406,6 +363,7 @@ class InventoryProductProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  /// Reads which fields the server can group by, and its product types.
   Future<void> fetchGroupByOptions() async {
     try {
       final hasProduct = await OdooMetadataService.hasModel('product.product');
@@ -416,7 +374,7 @@ class InventoryProductProvider with ChangeNotifier {
       }
 
       final fieldsResult = await OdooSessionManager.callKwWithCompany({
-        'model': 'product.product',
+        'model': 'product.template',
         'method': 'fields_get',
         'args': [],
         'kwargs': {
@@ -435,7 +393,6 @@ class InventoryProductProvider with ChangeNotifier {
               option[0].toString(): option[1].toString(),
       };
       _hasStorableField = fields.containsKey('is_storable');
-      _hasPosField = fields.containsKey('available_in_pos');
 
       final options = <String, String>{
         'type': 'Product Type',
@@ -451,13 +408,23 @@ class InventoryProductProvider with ChangeNotifier {
       });
 
       notifyListeners();
-    } catch (e) {}
+    } catch (_) {
+      // The group-by choices stay as they are.
+    }
   }
 
+  /// Reloads the groups and their counts under the current filters.
+  ///
+  /// Groups already loaded are loaded again, so they don't keep the products of
+  /// the old filters. A failure ends up in [groupError].
   Future<void> fetchGroupSummary() async {
     if (_selectedGroupBy == null) return;
 
+    if (_searchFilters == null) await loadSearchFilters();
     final seq = ++_groupSeq;
+    _isLoadingGroups = true;
+    _groupError = null;
+    notifyListeners();
     try {
       final domains = <String, List<dynamic>>{};
       final summary = await _groupService.fetchGroupSummary(
@@ -470,48 +437,63 @@ class InventoryProductProvider with ChangeNotifier {
       // Overtaken by a newer search or filter, or the grouping was removed.
       if (seq != _groupSeq) return;
 
-      // Groups already open are reloaded under the new filters rather than
-      // left showing the products of the old ones.
       final reopen = _loadedGroups.keys.where(summary.containsKey).toList();
       _groupSummary = summary;
       _groupDomains
         ..clear()
         ..addAll(domains);
       _loadedGroups.clear();
+      _failedGroups.clear();
+      _isLoadingGroups = false;
       notifyListeners();
       for (final groupKey in reopen) {
         await loadGroupProducts(groupKey);
       }
-    } catch (e) {}
+    } catch (e) {
+      if (seq != _groupSeq) return;
+      // The groups on screen belong to the search before this one.
+      _groupSummary = {};
+      _groupDomains.clear();
+      _loadedGroups.clear();
+      _failedGroups.clear();
+      _groupError = OdooErrorMapper.toUserMessage(e);
+      _isLoadingGroups = false;
+      notifyListeners();
+    }
   }
 
+  /// Loads the first products of [groupKey]; see [hasGroupFailed].
   Future<void> loadGroupProducts(String groupKey) async {
     if (_selectedGroupBy == null) return;
 
-    try {
-      if (!_groupDomains.containsKey(groupKey)) await fetchGroupSummary();
-      final domain = _groupDomains[groupKey];
-      if (domain == null) return;
+    if (!_groupDomains.containsKey(groupKey)) await fetchGroupSummary();
+    final domain = _groupDomains[groupKey];
+    if (domain == null) return;
+    if (_failedGroups.remove(groupKey)) notifyListeners();
 
+    try {
       final products = await _groupService.fetchGroupProducts(
         domain: domain,
         limit: _groupPageSize,
         offset: 0,
       );
 
-      // A newer summary (say, after the search changed) replaced the group's
-      // domain while this loaded: these are the old search's products.
+      // A newer summary replaced the group's domain meanwhile, so these are the
+      // old search's products.
       if (!identical(_groupDomains[groupKey], domain)) return;
       _loadedGroups[groupKey] = products;
       notifyListeners();
-    } catch (e) {}
+    } catch (_) {
+      if (!identical(_groupDomains[groupKey], domain)) return;
+      _failedGroups.add(groupKey);
+      notifyListeners();
+    }
   }
 
-  /// Products a group (a kanban column, an expanded group) loads at a time.
+  /// How many products a group loads at a time.
   static const int _groupPageSize = 50;
 
-  /// Appends the next page of [groupKey]'s products to those it shows —
-  /// the "Load more" of a group holding more than [_groupPageSize].
+  /// Appends the next page of [groupKey]'s products to those it shows.
   Future<void> loadMoreGroupProducts(String groupKey) async {
     final loaded = _loadedGroups[groupKey];
     final domain = _groupDomains[groupKey];
@@ -527,20 +509,40 @@ class InventoryProductProvider with ChangeNotifier {
       _loadedGroups[groupKey] = [...loaded, ...more];
       notifyListeners();
     } catch (_) {
-      // Like a group's first load: the group keeps what it shows.
+      // The group keeps what it shows.
     }
   }
 
+  /// Brings back Odoo's default filter when no filter is active.
+  ///
+  /// Pull-to-refresh uses it, to match reloading the page in Odoo. Filters the
+  /// user chose are kept. Returns whether anything changed; the caller reloads
+  /// the list.
+  bool restoreDefaultFilters() {
+    if (_activeFilters.isNotEmpty ||
+        _hasActivityException != null ||
+        _hasNegativeStock != null) {
+      return false;
+    }
+    final filters = _searchFilters;
+    if (filters == null) {
+      // Not loaded yet: the next load applies the defaults.
+      _defaultFiltersPending = true;
+      return true;
+    }
+    if (filters.defaults.isEmpty) return false;
+    _activeFilters = filters.defaults;
+    notifyListeners();
+    return true;
+  }
+
+  /// Clears the filters and the grouping, but not the search, without
+  /// reloading.
   void clearFilters() {
-    _selectedCategories = [];
-    _inStockOnly = null;
-    _productType = null;
+    _activeFilters = const {};
+    _defaultFiltersPending = false;
     _isStorable = null;
-    _availableInPos = null;
-    _saleOk = null;
-    _purchaseOk = null;
     _hasActivityException = null;
-    _isActive = true;
     _hasNegativeStock = null;
     _selectedGroupBy = null;
     _isGrouped = false;
@@ -551,8 +553,10 @@ class InventoryProductProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  /// Clears everything when the account changes.
+  ///
+  /// Answers still on their way for the previous account are dropped.
   void resetState() {
-    // Answers still on their way are for the state being discarded.
     _listSeq++;
     _groupSeq++;
     _products = [];
@@ -563,15 +567,13 @@ class InventoryProductProvider with ChangeNotifier {
     _error = null;
     _hasLoadedOnce = false;
     _currentSearchQuery = '';
-    _selectedCategories = [];
-    _inStockOnly = null;
-    _productType = null;
+    _accountGeneration++;
+    _searchFilters = null;
+    _loadingSearchFilters = null;
+    _activeFilters = const {};
+    _defaultFiltersPending = true;
     _isStorable = null;
-    _availableInPos = null;
-    _saleOk = null;
-    _purchaseOk = null;
     _hasActivityException = null;
-    _isActive = true;
     _hasNegativeStock = null;
     _groupByOptions = {};
     _selectedGroupBy = null;
@@ -579,11 +581,8 @@ class InventoryProductProvider with ChangeNotifier {
     _groupSummary = {};
     _groupDomains.clear();
     _loadedGroups.clear();
-    _categoryMap = {};
-    _categories = [];
     _typeOptions = {};
     _hasStorableField = false;
-    _hasPosField = false;
     notifyListeners();
   }
 }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../services/warehouse_service.dart';
 import '../../../core/utils/odoo_value.dart';
 
+/// Holds the details of one warehouse, with a cached copy for offline use.
 class WarehouseDetailProvider with ChangeNotifier {
   final WarehouseService _service = WarehouseService();
 
@@ -13,9 +14,12 @@ class WarehouseDetailProvider with ChangeNotifier {
   bool get isLoading => _isLoading;
   String? get error => _error;
   Map<String, dynamic>? get detail => _detail;
+
+  /// Whether the last fetch failed, so that [detail] may be out of date.
   bool get isOffline => _isOffline;
 
-  String get name => (_detail?['name'] ?? _detail?['display_name'] ?? '').toString();
+  String get name =>
+      (_detail?['name'] ?? _detail?['display_name'] ?? '').toString();
   String get code => odooString(_detail?['code']) ?? '';
   String get companyName {
     final c = _detail?['company_id'];
@@ -31,6 +35,9 @@ class WarehouseDetailProvider with ChangeNotifier {
     return '';
   }
 
+  /// Shows the cached details of warehouse [id], then the ones on the server.
+  ///
+  /// [error] is set only when neither is available.
   Future<void> load(int id) async {
     _isLoading = true;
     _error = null;
@@ -54,7 +61,6 @@ class WarehouseDetailProvider with ChangeNotifier {
         _isOffline = false;
       }
     } catch (e) {
-
       if (_detail != null) {
         _isOffline = true;
       } else {
@@ -66,6 +72,7 @@ class WarehouseDetailProvider with ChangeNotifier {
     }
   }
 
+  /// Reloads warehouse [id] from the server, without reading the cache first.
   Future<void> refresh(int id) async {
     _isLoading = true;
     _error = null;

@@ -5,6 +5,10 @@ import 'connectivity_service.dart';
 import '../exceptions/app_exceptions.dart';
 import '../exceptions/odoo_error_mapper.dart';
 
+/// Shows connection changes and request errors as snack bars.
+///
+/// Connection changes are shown on the context last given to [initialize] or
+/// [updateContext].
 class OfflineErrorHandler {
   OfflineErrorHandler._();
   static final OfflineErrorHandler instance = OfflineErrorHandler._();
@@ -15,17 +19,20 @@ class OfflineErrorHandler {
   bool _hasShownOfflineSnackbar = false;
   bool _hasShownServerUnreachableSnackbar = false;
 
+  /// Keeps [context] and starts following the connection.
   void initialize(BuildContext context) {
     _lastContext = context;
     _startMonitoring();
   }
 
+  /// Replaces the context the messages are shown on.
   void updateContext(BuildContext context) {
     _lastContext = context;
   }
 
+  /// Follows [ConnectivityService] and shows each change once. While offline,
+  /// the server being unreachable is not announced separately.
   void _startMonitoring() {
-
     _internetSubscription?.cancel();
     _internetSubscription = ConnectivityService.instance.onInternetChanged
         .listen((isOnline) {
@@ -79,6 +86,9 @@ class OfflineErrorHandler {
     }
   }
 
+  /// Shows [error] on [context] and returns the message shown.
+  ///
+  /// [fallbackMessage] is used for an error that is not recognised.
   String handleError(
     BuildContext context,
     Object error, {
@@ -101,8 +111,9 @@ class OfflineErrorHandler {
     return message;
   }
 
+  /// Returns the message for [error]: its own for the app's exceptions, then
+  /// the one [OdooErrorMapper] finds, then one based on the error text.
   String _classifyError(Object error, String? fallbackMessage) {
-
     if (error is NoInternetException) {
       return error.message;
     }
@@ -160,6 +171,10 @@ class OfflineErrorHandler {
     return fallbackMessage ?? 'An unexpected error occurred. Please try again.';
   }
 
+  /// Runs [operation] and returns its result, or null after showing its error.
+  ///
+  /// [onRetry] is not called. Passing it only shows connection errors a second
+  /// time, for longer.
   Future<T?> executeWithErrorHandling<T>({
     required BuildContext context,
     required Future<T> Function() operation,
@@ -170,7 +185,6 @@ class OfflineErrorHandler {
     try {
       return await operation();
     } catch (e) {
-      
       if (showSnackbar) {
         final message = handleError(context, e, fallbackMessage: errorMessage);
 
@@ -189,6 +203,7 @@ class OfflineErrorHandler {
     }
   }
 
+  /// Whether [error] looks like a connection problem.
   bool _isConnectivityError(Object error) {
     return error is NoInternetException ||
         error is ServerUnreachableException ||
@@ -198,6 +213,10 @@ class OfflineErrorHandler {
         error.toString().toLowerCase().contains('timeout');
   }
 
+  /// Runs [operation] up to [maxAttempts] times and rethrows the last error.
+  ///
+  /// The wait between attempts starts at [initialDelay] and is multiplied by
+  /// [backoffMultiplier] each time.
   Future<T?> retryOperation<T>({
     required Future<T> Function() operation,
     int maxAttempts = 3,
@@ -214,12 +233,11 @@ class OfflineErrorHandler {
         final hasInternet = await ConnectivityService.instance
             .hasInternetAccess();
         if (!hasInternet) {
-                    throw NoInternetException('No internet connection available');
+          throw NoInternetException('No internet connection available');
         }
 
         return await operation();
       } catch (e) {
-        
         if (attempt >= maxAttempts) {
           rethrow;
         }
@@ -234,6 +252,7 @@ class OfflineErrorHandler {
     return null;
   }
 
+  /// Stops following the connection and drops the context.
   void dispose() {
     _internetSubscription?.cancel();
     _serverSubscription?.cancel();

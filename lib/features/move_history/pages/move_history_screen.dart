@@ -9,6 +9,8 @@ import '../widgets/move_history_list_tile.dart';
 import '../widgets/move_history_group_tile.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/routing/app_routes.dart';
+import '../../../core/routing/refresh_on_tab_enter.dart';
+import '../../../core/services/access_rights_service.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../core/services/error_manager.dart';
 import '../../../shared/widgets/filters/active_filters_badge.dart';
@@ -16,10 +18,7 @@ import '../../../shared/widgets/filters/group_by_pill.dart';
 import '../../../shared/widgets/filters/premium_filter_bottom_sheet.dart';
 import '../../../shared/widgets/layout/collapsible_header_layout.dart';
 
-/// A screen displaying a searchable and filterable audit trail of stock movements.
-///
-/// Provides detailed logs of quantities moved, source/destination locations,
-/// and reference numbers for complete stock transparency.
+/// Move history list with search, filters, grouping and paging.
 class MoveHistoryScreen extends StatefulWidget {
   const MoveHistoryScreen({super.key});
 
@@ -27,7 +26,9 @@ class MoveHistoryScreen extends StatefulWidget {
   State<MoveHistoryScreen> createState() => _MoveHistoryScreenState();
 }
 
-class _MoveHistoryScreenState extends State<MoveHistoryScreen> {
+/// Holds the search box and which groups are open or loading more.
+class _MoveHistoryScreenState extends State<MoveHistoryScreen>
+    with RefreshOnTabEnter {
   final TextEditingController _searchController = TextEditingController();
   Timer? _debounce;
 
@@ -36,6 +37,15 @@ class _MoveHistoryScreenState extends State<MoveHistoryScreen> {
 
   /// Groups whose "Load more" is fetching.
   final Set<String> _loadingMoreGroups = {};
+
+  @override
+  int get tabBranch => AccessRightsService.historyBranch;
+
+  /// Picks up moves made in Odoo since the last visit, keeping the page and the
+  /// filters.
+  @override
+  Future<void> onTabEntered() =>
+      context.read<MoveHistoryProvider>().fetchHistory();
 
   @override
   void initState() {
@@ -65,9 +75,8 @@ class _MoveHistoryScreenState extends State<MoveHistoryScreen> {
     _debounce = Timer(const Duration(milliseconds: 500), () {
       if (mounted) {
         final provider = context.read<MoveHistoryProvider>();
-        // updateFilters replaces every filter, so the others are passed
-        // back as they are: searching narrows the list, it doesn't reset
-        // the Done filter or the dates.
+        // `updateFilters` also replaces the status and the dates, so they are
+        // passed back to keep them while searching.
         provider.fetchHistory(
           searchQuery: _searchController.text.trim(),
           status: provider.status,
@@ -79,11 +88,15 @@ class _MoveHistoryScreenState extends State<MoveHistoryScreen> {
     });
   }
 
+  /// Reloads the list, bringing the default Done filter back when no filter is
+  /// on.
   Future<void> _refreshMoveHistory() async {
     final provider = context.read<MoveHistoryProvider>();
+    provider.restoreDefaultFilters();
     await provider.refresh();
   }
 
+  /// The key the filter sheet uses for an option title, such as `active_only`.
   static String _snake(String s) => s.toLowerCase().replaceAll(' ', '_');
 
   void _showFilters() {
@@ -145,7 +158,7 @@ class _MoveHistoryScreenState extends State<MoveHistoryScreen> {
     const groupBySubtitles = {
       'product': 'Group by product',
       'state': 'Group by move status',
-      'location': 'Group by source and destination',
+      'location': 'Group by source location',
       'category': 'Group by product category',
       'transfer': 'Group by transfer reference',
       'date:day': 'Group by move date',
@@ -402,19 +415,21 @@ class _MoveHistoryScreenState extends State<MoveHistoryScreen> {
                 child: ListView(
                   children: [
                     const SizedBox(height: 48),
-                    EmptyState(
-                      title: 'No move history found',
-                      subtitle: hasActiveFilters
-                          ? 'Try adjusting your filters'
-                          : 'Stock movements will appear here',
-                      lottieAsset: 'assets/lotties/empty ghost.json',
-                      actionLabel: hasActiveFilters
-                          ? 'Clear All Filters'
-                          : 'Refresh',
-                      onAction: hasActiveFilters
-                          ? _clearAllFilters
-                          : _refreshMoveHistory,
-                    ),
+                    hasActiveFilters
+                        ? EmptyState(
+                            title: 'No results found',
+                            subtitle: 'Try adjusting your filters or group by',
+                            lottieAsset: 'assets/lotties/empty ghost.json',
+                            actionLabel: 'Clear All Filters',
+                            onAction: _clearAllFilters,
+                          )
+                        : EmptyState(
+                            title: 'No move history found',
+                            subtitle: 'Stock movements will appear here',
+                            lottieAsset: 'assets/lotties/empty ghost.json',
+                            actionLabel: 'Refresh',
+                            onAction: _refreshMoveHistory,
+                          ),
                   ],
                 ),
               );
@@ -446,10 +461,27 @@ class _MoveHistoryScreenState extends State<MoveHistoryScreen> {
               );
             }
 
-            // Counted on the server across every matching move line, in
-            // Odoo's order — not just the page of lines loaded above.
+            // Counted on the server over every matching move line, not just the
+            // page loaded above.
             final sortedKeys = provider.groupSummary.keys.toList();
 
+            // The counts are still on their way: show the groups loading.
+            if (sortedKeys.isEmpty && provider.isLoading) {
+              return SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: ListShimmer.buildGroupedListShimmer(
+                    context,
+                    groupCount: 4,
+                    itemsPerGroup: 2,
+                    type: ShimmerType.standard,
+                  ),
+                ),
+              );
+            }
+
+            // The moves loaded, but their group counts did not.
             if (sortedKeys.isEmpty) {
               return EmptyState(
                 title: 'No groups found',
@@ -466,9 +498,8 @@ class _MoveHistoryScreenState extends State<MoveHistoryScreen> {
               }
             }
 
-            // "N groups / Expand All" row: pinned above the list normally,
-            // the list's first item on a short screen so it scrolls away
-            // with the header.
+            // Pinned above the list, or its first item on a short screen so
+            // that it scrolls away with the header.
             final summary = Container(
               padding: compact
                   ? const EdgeInsets.only(bottom: 4)
@@ -550,6 +581,9 @@ class _MoveHistoryScreenState extends State<MoveHistoryScreen> {
                     isDark: isDark,
                     theme: theme,
                     isExpanded: isExpanded,
+                    onRetry: provider.hasGroupFailed(key)
+                        ? () => provider.loadGroupItems(key)
+                        : null,
                     onToggle: () {
                       setState(() {
                         _expandedGroups[key] = !isExpanded;
@@ -584,8 +618,10 @@ class _MoveHistoryScreenState extends State<MoveHistoryScreen> {
     );
   }
 
-  /// The pager, as Odoo shows it: ungrouped it pages the move lines; a
-  /// grouped list pages its groups — each group carries its own count.
+  /// The pager beside the filters.
+  ///
+  /// It pages the move lines of an ungrouped list. A grouped list shows only
+  /// its group count, as each group carries its own.
   List<Widget> _buildPager(
     MoveHistoryProvider provider,
     bool isDark,
@@ -621,8 +657,7 @@ class _MoveHistoryScreenState extends State<MoveHistoryScreen> {
     ];
   }
 
-  /// "Load more" at the foot of an expanded group showing fewer move lines
-  /// than its count.
+  /// The "Load more" button of a group showing fewer move lines than its count.
   Widget _buildGroupLoadMore(
     MoveHistoryProvider provider,
     String groupKey,

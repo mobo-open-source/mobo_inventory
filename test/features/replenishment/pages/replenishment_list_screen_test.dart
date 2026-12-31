@@ -9,7 +9,9 @@ import 'package:mobo_inv_app/features/replenishment/pages/replenishment_list_scr
 import 'package:mobo_inv_app/features/replenishment/providers/replenishment_provider.dart';
 import 'package:mobo_inv_app/features/replenishment/services/replenishment_service.dart';
 import 'package:mobo_inv_app/features/replenishment/widgets/edit_orderpoint_values_sheet.dart';
+import 'package:mobo_inv_app/features/replenishment/widgets/replenishment_list_tile.dart';
 import 'package:mobo_inv_app/features/replenishment/widgets/snooze_bottom_sheet.dart';
+import 'package:mobo_inv_app/shared/widgets/filters/active_filters_badge.dart';
 import 'package:provider/provider.dart';
 
 import '../../../helpers/fake_access_rights.dart';
@@ -28,6 +30,7 @@ class _FakeReplenishmentProvider extends ReplenishmentProvider {
   final List<ReplenishmentGroup> fakeGroups;
   final String? groupBy;
   int refreshCalls = 0;
+  int syncCalls = 0;
 
   @override
   List<ReplenishmentOrderpoint> get items => fakeItems;
@@ -67,10 +70,12 @@ class _FakeReplenishmentProvider extends ReplenishmentProvider {
     String? searchQuery,
     bool? notSnoozed,
     bool? toReorder,
-    String? trigger,
+    Set<String>? triggers,
     bool forceRefresh = false,
+    bool syncShortages = false,
   }) async {
     if (forceRefresh) refreshCalls++;
+    if (syncShortages) syncCalls++;
   }
 
   @override
@@ -205,6 +210,8 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await tester.pump(const Duration(seconds: 1));
       expect(provider.refreshCalls, 1);
+      // New shortages only get an orderpoint once Odoo is asked to make it.
+      expect(provider.syncCalls, 1);
     });
   });
 
@@ -235,6 +242,94 @@ void main() {
     expect(tester.getSize(find.byType(AppBar)).height, kToolbarHeight + 24);
     expect(find.text('1 groups · 9 rules'), findsOneWidget);
     expect(_inList(find.text('1 groups · 9 rules')), findsNothing);
+  });
+
+  group('trigger filter', () {
+    test('Manual and Automatic are ORed, as in Odoo\'s one section', () {
+      final service = ReplenishmentService();
+      expect(service.buildDomain(notSnoozed: false, triggers: {'manual'}), [
+        ['trigger', '=', 'manual'],
+      ]);
+      expect(
+        service.buildDomain(notSnoozed: false, triggers: {'auto', 'manual'}),
+        [
+          [
+            'trigger',
+            'in',
+            ['auto', 'manual'],
+          ],
+        ],
+      );
+      expect(service.buildDomain(notSnoozed: false), []);
+    });
+
+    test('the TRIGGER panel narrows the filters, as in Odoo', () {
+      // "Manual or Automatic" with the panel on Manual: manual rules only.
+      expect(
+        ReplenishmentService().buildDomain(
+          notSnoozed: false,
+          triggers: {'auto', 'manual'},
+          panelTrigger: 'manual',
+        ),
+        [
+          [
+            'trigger',
+            'in',
+            ['auto', 'manual'],
+          ],
+          ['trigger', '=', 'manual'],
+        ],
+      );
+      expect(
+        ReplenishmentService().buildDomain(notSnoozed: false, archived: true),
+        [
+          ['active', '=', false],
+        ],
+      );
+    });
+
+    test('opens as Odoo\'s Replenishment does', () {
+      final provider = ReplenishmentProvider();
+      expect(provider.panelTrigger, 'manual');
+      expect(provider.triggers, isEmpty);
+      expect(provider.toReorder, isTrue);
+      expect(provider.notSnoozed, isTrue);
+      expect(provider.activeFilterCount, 2); // To Reorder, Not Snoozed
+    });
+
+    testWidgets('the panel and the Manual / Automatic filters are separate', (
+      tester,
+    ) async {
+      setPortraitPhone(tester);
+      final provider = _FakeReplenishmentProvider(fakeItems: _rules(2));
+      await tester.pumpWidget(_app(provider));
+      await tester.pump();
+
+      await tester.tap(find.byTooltip('Filter & Group By'));
+      await tester.pumpAndSettle();
+      expect(find.text('Trigger: Manual'), findsOneWidget);
+      // The filter section's Manual, below the panel's.
+      await tester.tap(find.text('Manual').last);
+      await tester.tap(find.text('Automatic'));
+      await tester.pump();
+      expect(find.text('Manual or Automatic'), findsOneWidget);
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+
+      expect(provider.triggers, {'manual', 'auto'});
+      expect(provider.panelTrigger, 'manual');
+      expect(provider.activeFilterCount, 3);
+
+      await tester.tap(find.byTooltip('Filter & Group By'));
+      await tester.pumpAndSettle();
+      expect(find.text('Manual or Automatic'), findsOneWidget);
+      await tester.tap(find.text('All'));
+      await tester.pump();
+      expect(find.text('Trigger: All'), findsOneWidget);
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(provider.panelTrigger, isNull);
+    });
   });
 
   group('landscape sheets fit', () {
@@ -297,6 +392,73 @@ void main() {
       );
       expect(tester.getRect(find.text('Save')).bottom, lessThanOrEqualTo(360));
     });
+  });
+
+  testWidgets('cards scrolling up stop short of the pinned filter pills', (
+    tester,
+  ) async {
+    setPortraitPhone(tester);
+    await tester.pumpWidget(
+      _app(_FakeReplenishmentProvider(fakeItems: _rules(12))),
+    );
+    await tester.pump();
+
+    final pills = tester.getRect(find.byType(ActiveFiltersBadge)).bottom;
+    final firstCard = find.byType(ReplenishmentListTile).first;
+    // At rest the first card keeps its 16px.
+    expect(tester.getRect(firstCard).top - pills, 16);
+
+    await tester.drag(find.text('Product 0'), const Offset(0, -60));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(firstCard).top, lessThan(pills));
+    // The list, which clips its cards, begins below the pills.
+    expect(tester.getRect(find.byType(ListView)).top - pills, 8);
+    expect(tester.getRect(find.byType(ActiveFiltersBadge)).bottom, pills);
+  });
+
+  testWidgets('edit values sheet: the heading, the × and every field share '
+      'the same edges, and the fields one height', (tester) async {
+    setPortraitPhone(tester);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: EditOrderpointValuesSheet(
+            initialMin: 0,
+            initialMax: 5,
+            initialToOrder: 4,
+            initialLocationId: 8,
+            initialLocationName: 'WH/Stock',
+            loadLocations: () async => const [],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Rect field(String text) => tester.getRect(
+      find
+          .ancestor(of: find.text(text), matching: find.byType(InputDecorator))
+          .first,
+    );
+    final location = field('WH/Stock');
+    final min = field('0');
+    final max = field('5');
+    final order = field('4');
+
+    expect(
+      tester.getTopLeft(find.text('Edit Replenishment Values')).dx,
+      location.left,
+    );
+    // Material's × has 5px of blank icon on each side.
+    expect(tester.getRect(find.byIcon(Icons.close)).right - 5, location.right);
+    expect(min.left, location.left);
+    expect(max.right, location.right);
+    expect((order.left, order.right), (location.left, location.right));
+
+    for (final box in [min, max, order]) {
+      expect(box.height, location.height);
+    }
+    expect(min.top - location.bottom, order.top - min.bottom);
   });
 
   group('orderpoint write access', () {

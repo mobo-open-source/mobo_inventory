@@ -17,11 +17,9 @@ import '../../../shared/widgets/filters/premium_filter_bottom_sheet.dart';
 import '../../../shared/widgets/layout/collapsible_header_layout.dart';
 import '../../../shared/widgets/search/mobo_search_filter_bar.dart';
 
-/// A screen displaying a searchable and filterable list of all warehouses.
-///
-/// Supports grouping by company, short code, and alphabetical categorization
-/// to help manage complex multi-warehouse organizational structures.
+/// Warehouse list with search, filters, grouping and paging.
 class WarehouseListScreen extends StatefulWidget {
+  /// Whether the screen is shown as a tab, without an app bar of its own.
   final bool asTab;
   const WarehouseListScreen({super.key, this.asTab = false});
 
@@ -29,6 +27,7 @@ class WarehouseListScreen extends StatefulWidget {
   State<WarehouseListScreen> createState() => _WarehouseListScreenState();
 }
 
+/// Holds the search box and its debounce.
 class _WarehouseListScreenState extends State<WarehouseListScreen> {
   final TextEditingController _searchController = TextEditingController();
   Timer? _debounce;
@@ -74,6 +73,7 @@ class _WarehouseListScreenState extends State<WarehouseListScreen> {
     provider.fetchWarehouses(forceRefresh: true);
   }
 
+  /// The key the filter sheet uses for an option title, such as `has_code`.
   static String _snake(String s) => s.toLowerCase().replaceAll(' ', '_');
 
   void _showFilterBottomSheet() {
@@ -174,6 +174,7 @@ class _WarehouseListScreenState extends State<WarehouseListScreen> {
     );
   }
 
+  /// Whether a filter or a search is on. A grouping is not counted.
   bool _hasActiveFilter(WarehouseProvider provider) {
     return provider.filterHasStockLocation ||
         provider.filterHasCode ||
@@ -253,7 +254,24 @@ class _WarehouseListScreenState extends State<WarehouseListScreen> {
                           ),
                         ),
                       ),
-                      if (provider.totalCount > 0 &&
+                      // A grouped list shows its group count, not a page range.
+                      if (provider.selectedGroupBy != null &&
+                          provider.warehouses.isNotEmpty)
+                        PaginationControls(
+                          canGoToPreviousPage: false,
+                          canGoToNextPage: false,
+                          onPreviousPage: () {},
+                          onNextPage: () {},
+                          paginationText: PaginationControls.groupsText(
+                            _buildGroups(
+                              provider,
+                              provider.selectedGroupBy!,
+                            ).length,
+                          ),
+                          isDark: isDark,
+                          theme: theme,
+                        )
+                      else if (provider.totalCount > 0 &&
                           provider.warehouses.isNotEmpty)
                         PaginationControls(
                           canGoToPreviousPage: provider.canGoToPreviousPage,
@@ -310,19 +328,21 @@ class _WarehouseListScreenState extends State<WarehouseListScreen> {
               return ListView(
                 children: [
                   const SizedBox(height: 48),
-                  EmptyState(
-                    title: 'No warehouses found',
-                    subtitle: hasActiveFilters
-                        ? 'Try adjusting your filters'
-                        : 'Warehouses will appear here',
-                    lottieAsset: 'assets/lotties/empty ghost.json',
-                    actionLabel: hasActiveFilters
-                        ? 'Clear All Filters'
-                        : 'Refresh',
-                    onAction: hasActiveFilters
-                        ? _clearAllFilters
-                        : _refreshWarehouses,
-                  ),
+                  hasActiveFilters
+                      ? EmptyState(
+                          title: 'No results found',
+                          subtitle: 'Try adjusting your filters or group by',
+                          lottieAsset: 'assets/lotties/empty ghost.json',
+                          actionLabel: 'Clear All Filters',
+                          onAction: _clearAllFilters,
+                        )
+                      : EmptyState(
+                          title: 'No warehouses found',
+                          subtitle: 'Warehouses will appear here',
+                          lottieAsset: 'assets/lotties/empty ghost.json',
+                          actionLabel: 'Refresh',
+                          onAction: _refreshWarehouses,
+                        ),
                 ],
               );
             }
@@ -374,6 +394,9 @@ class _WarehouseListScreenState extends State<WarehouseListScreen> {
     );
   }
 
+  /// Groups the loaded warehouses by company, short name or first letter.
+  ///
+  /// Names that do not start with A to Z go under `#`.
   Map<String, List<Warehouse>> _buildGroups(
     WarehouseProvider provider,
     String groupBy,

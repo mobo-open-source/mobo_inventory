@@ -1,12 +1,11 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 
-/// Displays a blocking dialog for an account that cannot use this app.
+/// Shows a blocking dialog for an account that cannot use this app.
 ///
-/// [onClose] runs after the dialog has been popped — callers reached
-/// mid-flow (adding a second account, switching accounts) use it to leave
-/// that flow, instead of leaving the user on a form for an account that can
-/// never sign in here.
+/// Only its button closes it. [onClose] runs after that; callers in the middle
+/// of a flow, such as adding or switching accounts, use it to leave the flow
+/// instead of leaving the user on a form for an account that can't sign in.
 Future<void> showAccessDeniedDialog(
   BuildContext context, {
   required String message,
@@ -50,7 +49,7 @@ Future<void> showAccessDeniedDialog(
             color: isDark ? Colors.grey[300] : Colors.black87,
           ),
         ),
-        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
         actions: [
           SizedBox(
             width: double.infinity,

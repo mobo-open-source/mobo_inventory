@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import '../../../core/odoo/odoo_datetime.dart';
 import '../../../core/theme/app_theme.dart';
 import '../models/picking_model.dart';
 
+/// A card showing one picking's reference, status, origin, partner and
+/// scheduled date.
 class PickingListTile extends StatelessWidget {
   final Picking picking;
   final bool isDark;
@@ -59,7 +62,7 @@ class PickingListTile extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w600,
-                      color: isDark ? Colors.white : theme.primaryColor,
+                      color: theme.primaryColor,
                       letterSpacing: -0.1,
                     ),
                   ),
@@ -76,7 +79,10 @@ class PickingListTile extends StatelessWidget {
             const SizedBox(height: 4),
             _detailLine('Partner', picking.partnerName),
             const SizedBox(height: 4),
-            _detailLine('Scheduled', picking.scheduledDate),
+            _detailLine(
+              'Scheduled',
+              displayOdooDateTime(picking.scheduledDate),
+            ),
           ],
         ),
       ),

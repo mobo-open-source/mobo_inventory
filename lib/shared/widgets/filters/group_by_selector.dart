@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 /// A single selectable option in a [GroupBySelector].
 ///
-/// A [value] of `null` means "no grouping" (the "None" option).
+/// A null [value] means no grouping (the "None" option).
 class GroupByOption {
   final String title;
   final String? subtitle;
@@ -15,14 +15,15 @@ class GroupByOption {
   });
 }
 
-/// The shared "Group by" radio list used by every filter bottom sheet.
+/// Radio list for choosing how a list is grouped.
 ///
-/// Renders a heading followed by a divider-separated list of radio options,
-/// so grouping looks and behaves the same across the app.
+/// [selected] and the value passed to [onChanged] are option values, so null
+/// stands for the "None" option.
 class GroupBySelector extends StatelessWidget {
-  /// Sentinel standing in for the `null` ("None") option, since [RadioGroup]
-  /// treats a null group value as "nothing selected" and would leave the
-  /// "None" row unselected.
+  /// Stands in for the null ("None") option.
+  ///
+  /// [RadioGroup] reads a null group value as "nothing selected", which would
+  /// leave that row unselected.
   static const String _noneSentinel = '__group_by_none__';
 
   final List<GroupByOption> options;

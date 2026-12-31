@@ -2,7 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
 import '../../core/theme/app_theme.dart';
 
-/// A full-screen error widget displayed when the server is unreachable or a connection error occurs.
+/// Centred error message for a screen that could not load its data.
+///
+/// [serverUnreachable] chooses between the "Server Unreachable" and the general
+/// "Connection Error" text. [customMessage] replaces the message but not the
+/// title. The Retry button shows only when [onRetry] is set.
 class ConnectionStatusWidget extends StatelessWidget {
   final bool serverUnreachable;
   final VoidCallback? onRetry;

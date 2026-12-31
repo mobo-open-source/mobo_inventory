@@ -4,6 +4,10 @@ import 'package:hugeicons/hugeicons.dart';
 import '../../../shared/widgets/odoo_avatar.dart';
 import '../../../core/theme/app_theme.dart';
 
+/// The coloured card with the user's photo, name and email.
+///
+/// Shows an arrow and reacts to taps when [onTap] is given, and a camera button
+/// when [onCameraPressed] is given and [showCameraButton] is true.
 class ProfileHeaderCard extends StatelessWidget {
   final String name;
   final String email;

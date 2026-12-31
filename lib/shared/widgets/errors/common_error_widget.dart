@@ -3,6 +3,14 @@ import 'package:lottie/lottie.dart';
 import '../../../core/theme/app_theme.dart';
 import '../empty_state.dart';
 
+/// Full-page error message with an animation and optional action buttons.
+///
+/// The named factories fill in the title and text for common cases. To show a
+/// caught error, use `UniversalErrorWidget` instead.
+///
+/// [ErrorType.noData] is drawn as an [EmptyState] without buttons. For the
+/// other types, [onRetry] and [onContactSupport] each show a button when set.
+/// The animation is loaded from the internet, with an icon as the fallback.
 class CommonErrorWidget extends StatelessWidget {
   final String title;
   final String message;
@@ -19,6 +27,7 @@ class CommonErrorWidget extends StatelessWidget {
     this.errorType = ErrorType.general,
   });
 
+  /// For a feature whose Odoo module is missing on the server.
   factory CommonErrorWidget.moduleNotInstalled({
     required String moduleName,
     String? customMessage,
@@ -37,6 +46,7 @@ class CommonErrorWidget extends StatelessWidget {
     );
   }
 
+  /// For a request that could not reach the server.
   factory CommonErrorWidget.networkError({
     String? customMessage,
     VoidCallback? onRetry,
@@ -51,6 +61,7 @@ class CommonErrorWidget extends StatelessWidget {
     );
   }
 
+  /// For a request the server answered with an error.
   factory CommonErrorWidget.serverError({
     String? customMessage,
     VoidCallback? onRetry,
@@ -65,6 +76,7 @@ class CommonErrorWidget extends StatelessWidget {
     );
   }
 
+  /// For a page that has nothing to show.
   factory CommonErrorWidget.noData({
     String? customMessage,
     VoidCallback? onRetry,
@@ -83,9 +95,7 @@ class CommonErrorWidget extends StatelessWidget {
       return EmptyState(
         title: title,
         subtitle: message,
-        lottieAsset:
-            _getAnimationUrl(),
-
+        lottieAsset: _getAnimationUrl(),
       );
     }
 
@@ -98,7 +108,6 @@ class CommonErrorWidget extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-
             SizedBox(width: 200, height: 200, child: _buildAnimation()),
             const SizedBox(height: 24),
 
@@ -217,7 +226,6 @@ class CommonErrorWidget extends StatelessWidget {
   }
 
   Widget _buildAnimation() {
-
     final animationUrl = _getAnimationUrl();
 
     return Lottie.network(
@@ -225,7 +233,6 @@ class CommonErrorWidget extends StatelessWidget {
       fit: BoxFit.contain,
       repeat: true,
       errorBuilder: (context, error, stackTrace) {
-
         final config = _getErrorConfig();
         return Center(
           child: Container(
@@ -257,11 +264,11 @@ class CommonErrorWidget extends StatelessWidget {
       case ErrorType.noData:
         return 'https://lottie.host/2c2c2c2c-2c2c-2c2c-2c2c-2c2c2c2c2c2c/2c2c2c2c2c.json';
       case ErrorType.general:
-      default:
         return 'https://lottie.host/1a1a1a1a-1a1a-1a1a-1a1a-1a1a1a1a1a1a/1a1a1a1a1a.json';
     }
   }
 
+  /// The colours, fallback icon and info box of [errorType].
   _ErrorConfig _getErrorConfig() {
     switch (errorType) {
       case ErrorType.moduleNotInstalled:
@@ -302,7 +309,6 @@ class CommonErrorWidget extends StatelessWidget {
           infoText: '',
         );
       case ErrorType.general:
-      default:
         return _ErrorConfig(
           primaryColor: StatusColors.red,
           backgroundColor: StatusColors.red,
@@ -315,8 +321,13 @@ class CommonErrorWidget extends StatelessWidget {
   }
 }
 
+/// The cases a [CommonErrorWidget] can show.
+///
+/// `error_manager.dart` has its own `ErrorType`, so a file that needs both must
+/// import one of them with a prefix.
 enum ErrorType { moduleNotInstalled, network, server, noData, general }
 
+/// How a [CommonErrorWidget] looks for one [ErrorType].
 class _ErrorConfig {
   final Color primaryColor;
   final Color backgroundColor;

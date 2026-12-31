@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:lottie/lottie.dart';
 import '../../../core/services/error_manager.dart';
 
-/// A versatile error display widget that handles various error types and provides a retry mechanism.
+/// Full-page message for a caught [error], worded by [ErrorManager].
+///
+/// The Retry button shows when [onRetry] is set, and "Contact Admin" when
+/// [onContactSupport] is.
 class UniversalErrorWidget extends StatelessWidget {
   final Object error;
   final VoidCallback? onRetry;
@@ -26,11 +28,7 @@ class UniversalErrorWidget extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            SizedBox(
-              width: 120,
-              height: 120,
-              child: _buildAnimation(errorInfo),
-            ),
+            SizedBox(width: 120, height: 120, child: _buildIcon(errorInfo)),
             const SizedBox(height: 32),
 
             Text(
@@ -92,10 +90,9 @@ class UniversalErrorWidget extends StatelessWidget {
                       ),
                     ),
                   ),
-                if (onContactSupport != null ||
-                    errorInfo.type == ErrorType.moduleNotInstalled)
+                if (onContactSupport != null)
                   ElevatedButton.icon(
-                    onPressed: onContactSupport ?? () {},
+                    onPressed: onContactSupport,
                     icon: const Icon(Icons.support_agent, size: 20),
                     label: const Text('Contact Admin'),
                     style: ElevatedButton.styleFrom(
@@ -115,7 +112,7 @@ class UniversalErrorWidget extends StatelessWidget {
               Text(
                 'Pull to refresh or tap Retry after the module is installed.',
                 style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurface.withOpacity(0.6),
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
                   fontStyle: FontStyle.italic,
                 ),
                 textAlign: TextAlign.center,
@@ -127,24 +124,7 @@ class UniversalErrorWidget extends StatelessWidget {
     );
   }
 
-  Widget _buildAnimation(ErrorInfo errorInfo) {
-    String? animationUrl = _getAnimationUrl(errorInfo.type);
-
-    if (animationUrl != null) {
-      return Lottie.network(
-        animationUrl,
-        fit: BoxFit.contain,
-        repeat: true,
-        errorBuilder: (context, error, stackTrace) {
-          return _buildFallbackIcon(errorInfo);
-        },
-      );
-    }
-
-    return _buildFallbackIcon(errorInfo);
-  }
-
-  Widget _buildFallbackIcon(ErrorInfo errorInfo) {
+  Widget _buildIcon(ErrorInfo errorInfo) {
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0.0, end: 1.0),
       duration: const Duration(milliseconds: 600),
@@ -165,7 +145,5 @@ class UniversalErrorWidget extends StatelessWidget {
     );
   }
 
-  String? _getAnimationUrl(ErrorType type) {
-    return null;
-  }
+  /// Always null, so every error shows its icon.
 }

@@ -1,4 +1,4 @@
-/// Model representing high-level dashboard metrics.
+/// The counts on the dashboard's overview cards, and which cards to show.
 class DashboardStats {
   final int totalWarehouses;
   final int totalLocations;
@@ -9,8 +9,9 @@ class DashboardStats {
   final int internalTransfers;
   final int readyToTransfer;
 
-  /// Point of Sale pickings to process — Odoo's PoS Orders card, kept out of
-  /// [deliveryOrders].
+  /// Point of Sale transfers to process.
+  ///
+  /// Kept apart from [deliveryOrders], as in Odoo's Inventory Overview.
   final int posOrders;
 
   final int manufacturingOrders;
@@ -20,22 +21,23 @@ class DashboardStats {
   /// False when the user may not read warehouses.
   final bool showWarehouses;
 
-  /// False when Odoo's "Storage Locations" setting is off for this user —
-  /// Odoo then hides its Locations menu, so the dashboard hides it too — or
-  /// the user may not read locations.
+  /// False when the user may not read locations, or when Odoo's "Storage
+  /// Locations" setting is off.
+  ///
+  /// Odoo hides its Locations menu with the setting off.
   final bool showLocations;
 
-  /// False when the user may not read transfers (`stock.picking`), so the
-  /// Receipts, Delivery Orders and Internal Transfers cards are hidden.
+  /// False when the user may not read transfers (`stock.picking`).
+  ///
+  /// The Receipts, Delivery Orders and Internal Transfers cards are then
+  /// hidden.
   final bool showPickings;
 
-  /// False when the `mrp` (Manufacturing) module isn't installed, or the
-  /// user may not read its orders, so the dashboard hides its Manufacturing
-  /// Orders card instead of showing a 0 that means nothing.
+  /// False when the `mrp` (Manufacturing) module isn't installed or the user
+  /// may not read its orders.
   final bool showManufacturing;
 
-  /// False without Point of Sale's stock integration (no PoS operation
-  /// type), so the PoS Orders card is hidden.
+  /// False when there is no Point of Sale operation type.
   final bool showPosOrders;
 
   DashboardStats({
@@ -58,6 +60,7 @@ class DashboardStats {
     this.showPosOrders = false,
   });
 
+  /// Every count at zero, for use before the first load.
   factory DashboardStats.empty() {
     return DashboardStats(
       totalWarehouses: 0,

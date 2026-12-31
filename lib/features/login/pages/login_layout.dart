@@ -6,6 +6,7 @@ import 'dart:async';
 
 import '../../../core/services/odoo_session_manager.dart';
 import '../../../shared/widgets/dialogs/access_denied_dialog.dart';
+import '../widgets/login_field_icon.dart';
 
 /// Thrown when an account being switched to belongs to an expired database,
 /// so the caller can show [DatabaseExpiry.showExpiredDialog] instead of a
@@ -19,11 +20,10 @@ class DatabaseExpiredException implements Exception {
 
 /// Refuses an Odoo database whose subscription has expired.
 ///
-/// Odoo keeps answering RPC calls after a database expires — only its web
-/// client locks the screen — so without this check the app signs in and
-/// works as normal. Every sign-in path runs it on the provisional session,
-/// ahead of the module/access checks, and app launch re-runs it on the
-/// stored session.
+/// Odoo keeps answering RPC calls after a database expires; only its web client
+/// locks the screen. Every sign-in path therefore runs this check on the
+/// provisional session, before the module and access checks, and app launch
+/// runs it again on the stored session.
 class DatabaseExpiry {
   DatabaseExpiry._();
 
@@ -83,6 +83,7 @@ class DatabaseExpiry {
   }
 }
 
+/// Shared frame of the sign-in screens: background, app name, title and form.
 class LoginLayout extends StatelessWidget {
   final String title;
   final String subtitle;
@@ -113,8 +114,8 @@ class LoginLayout extends StatelessWidget {
                   fit: BoxFit.cover,
                   colorFilter: ColorFilter.mode(
                     isDark
-                        ? Colors.black.withOpacity(1)
-                        : Colors.white.withOpacity(1),
+                        ? Colors.black.withValues(alpha: 1)
+                        : Colors.white.withValues(alpha: 1),
                     BlendMode.dstATop,
                   ),
                 ),
@@ -227,12 +228,12 @@ class LoginLayout extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 12),
-        const Text(
+        Text(
           'mobo Inventory',
-          style: TextStyle(
-            fontFamily: 'YaroRg',
+          style: GoogleFonts.manrope(
             color: Colors.white,
             fontSize: 28,
+            fontWeight: FontWeight.w800,
           ),
         ),
       ],
@@ -266,6 +267,10 @@ class LoginLayout extends StatelessWidget {
   }
 }
 
+/// White text field of the sign-in screens.
+///
+/// [prefixIcon] is an [IconData] or a widget. An alert icon replaces
+/// [suffixIcon] while [hasError] is set.
 class LoginTextField extends StatelessWidget {
   final TextEditingController controller;
   final String hint;
@@ -333,40 +338,19 @@ class LoginTextField extends StatelessWidget {
         hintStyle: GoogleFonts.manrope(
           fontSize: 14,
           fontWeight: FontWeight.w400,
-          color: Colors.black.withOpacity(.4),
+          color: Colors.black.withValues(alpha: .4),
         ),
-        prefixIcon: prefixIcon is IconData
-            ? Icon(prefixIcon, size: 20)
-            : (prefixIcon is Widget
-                  ? SizedBox(
-                      width: 48,
-                      height: 48,
-                      child: Center(child: prefixIcon),
-                    )
-                  : SizedBox(
-                      width: 48,
-                      height: 48,
-                      child: Center(
-                        child: Transform.scale(
-                          scale: 20 / 24.0,
-                          child: HugeIcon(
-                            icon: prefixIcon,
-                            color: enabled ? Colors.black54 : Colors.black26,
-                          ),
-                        ),
-                      ),
-                    )),
-        prefixIconColor: prefixIcon is IconData
-            ? MaterialStateColor.resolveWith(
-                (states) => states.contains(MaterialState.disabled)
-                    ? Colors.black26
-                    : Colors.black54,
-              )
-            : null,
-        // Built like the prefix above: a 48x48 box with the glyph centred in
-        // it. Handing `InputDecoration` a bare icon let it size the suffix
-        // from its own constraints, so the error icon came out far larger
-        // than the 20px prefix it sits opposite.
+        prefixIcon: SizedBox(
+          width: 48,
+          height: 48,
+          child: Center(
+            child: prefixIcon is IconData
+                ? LoginFieldIcon(prefixIcon, enabled: enabled)
+                : prefixIcon as Widget,
+          ),
+        ),
+        // A fixed 48x48 box like the prefix's: `InputDecoration` would size a
+        // bare icon from its own constraints.
         suffixIcon: hasError
             ? SizedBox(
                 width: 48,
@@ -399,6 +383,10 @@ class LoginTextField extends StatelessWidget {
   }
 }
 
+/// Dropdown styled like [LoginTextField] that opens its options in a popup
+/// menu.
+///
+/// A [value] that is not in [items] is shown as not selected.
 class LoginDropdownField extends StatefulWidget {
   final String hint;
   final String? value;
@@ -423,19 +411,23 @@ class LoginDropdownField extends StatefulWidget {
   State<LoginDropdownField> createState() => _LoginDropdownFieldState();
 }
 
+/// Places the options menu and reports the picked value.
 class _LoginDropdownFieldState extends State<LoginDropdownField> {
   @override
   void dispose() {
     super.dispose();
   }
 
+  /// Closes the keyboard and waits for it, so the menu is placed on the settled
+  /// layout.
   Future<void> _handleMenuOpen(BuildContext context) async {
     FocusScope.of(context).unfocus();
     await Future.delayed(const Duration(milliseconds: 250));
-    if (!mounted) return;
+    if (!context.mounted) return;
     _openDropdownMenu(context);
   }
 
+  /// Shows the options below the field, or above it when they fit better there.
   Future<void> _openDropdownMenu(BuildContext context) async {
     final uniqueItems = widget.items.toSet().toList();
 
@@ -530,10 +522,7 @@ class _LoginDropdownFieldState extends State<LoginDropdownField> {
                     width: 48,
                     height: 48,
                     child: Center(
-                      child: HugeIcon(
-                        icon: HugeIcons.strokeRoundedDatabase,
-                        color: isEnabled ? Colors.black54 : Colors.black26,
-                      ),
+                      child: LoginFieldIcon(Icons.storage, enabled: isEnabled),
                     ),
                   ),
                   suffixIcon: showErrorIcon
@@ -583,7 +572,7 @@ class _LoginDropdownFieldState extends State<LoginDropdownField> {
                     fontSize: 14,
                     fontWeight: FontWeight.w400,
                     color: (effectiveValue == null || effectiveValue.isEmpty)
-                        ? Colors.black.withOpacity(.4)
+                        ? Colors.black.withValues(alpha: .4)
                         : Colors.black,
                   ),
                 ),
@@ -596,6 +585,8 @@ class _LoginDropdownFieldState extends State<LoginDropdownField> {
   }
 }
 
+/// Error line of a sign-in form. Its height is fixed, so the form does not move
+/// when an error appears.
 class LoginErrorDisplay extends StatelessWidget {
   final String? error;
 
@@ -641,6 +632,7 @@ class LoginErrorDisplay extends StatelessWidget {
   }
 }
 
+/// Server address field with an `http://` / `https://` selector in front.
 class LoginUrlTextField extends StatefulWidget {
   final TextEditingController controller;
   final String hint;
@@ -684,6 +676,7 @@ class LoginUrlTextField extends StatefulWidget {
   State<LoginUrlTextField> createState() => _LoginUrlTextFieldState();
 }
 
+/// Keeps the protocol out of the address field and opens its selector.
 class _LoginUrlTextFieldState extends State<LoginUrlTextField> {
   bool _isAdjustingText = false;
 
@@ -740,10 +733,12 @@ class _LoginUrlTextFieldState extends State<LoginUrlTextField> {
     }
   }
 
+  /// Closes the keyboard and waits for it, so the menu is placed on the settled
+  /// layout.
   Future<void> _handleProtocolMenuOpen(BuildContext context) async {
     FocusScope.of(context).unfocus();
     await Future.delayed(const Duration(milliseconds: 250));
-    if (!mounted) return;
+    if (!context.mounted) return;
     _openProtocolMenu(context);
   }
 
@@ -808,34 +803,24 @@ class _LoginUrlTextFieldState extends State<LoginUrlTextField> {
         hintStyle: GoogleFonts.manrope(
           fontSize: 14,
           fontWeight: FontWeight.w400,
-          color: Colors.black.withOpacity(.4),
+          color: Colors.black.withValues(alpha: .4),
         ),
         prefixIcon: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
               padding: const EdgeInsets.only(left: 12, right: 8),
-              child: widget.prefixIcon is IconData
-                  ? Icon(
-                      widget.prefixIcon,
-                      size: 20,
-                      color: widget.enabled ? Colors.black54 : Colors.black26,
-                    )
-                  : (widget.prefixIcon is Widget
-                        ? widget.prefixIcon
-                        : HugeIcon(
-                            icon: HugeIcons.strokeRoundedServerStack01,
-                            size: 20,
-                            color: widget.enabled
-                                ? Colors.black54
-                                : Colors.black26,
-                          )),
+              // An [IconData] prefix is ignored: only a widget replaces the
+              // server icon.
+              child: widget.prefixIcon is Widget
+                  ? widget.prefixIcon
+                  : LoginFieldIcon(Icons.dns, enabled: widget.enabled),
             ),
             Container(
               decoration: BoxDecoration(
                 border: Border(
                   right: BorderSide(
-                    color: Colors.black.withOpacity(0.2),
+                    color: Colors.black.withValues(alpha: 0.2),
                     width: 1,
                   ),
                 ),
@@ -916,6 +901,9 @@ class _LoginUrlTextFieldState extends State<LoginUrlTextField> {
   }
 }
 
+/// Black action button of the sign-in forms.
+///
+/// Disabled while [isLoading], when it shows [loadingWidget] if there is one.
 class LoginButton extends StatelessWidget {
   final String text;
   final VoidCallback? onPressed;
@@ -943,7 +931,7 @@ class LoginButton extends StatelessWidget {
         style: ElevatedButton.styleFrom(
           backgroundColor: Colors.black,
           foregroundColor: Colors.white,
-          disabledBackgroundColor: Colors.black.withOpacity(.2),
+          disabledBackgroundColor: Colors.black.withValues(alpha: .2),
           disabledForegroundColor: Colors.white,
           overlayColor: Colors.transparent,
           surfaceTintColor: Colors.transparent,

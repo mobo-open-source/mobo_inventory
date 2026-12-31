@@ -3,6 +3,11 @@ import 'package:hugeicons/hugeicons.dart';
 import '../../../core/services/haptics_service.dart';
 import '../../../core/theme/app_theme.dart';
 
+/// Dialog for picking one product from a list that is already loaded.
+///
+/// [products] are `product.product` maps; the search looks through their name,
+/// internal reference and barcode without asking the server. Pops with the
+/// chosen map, or with null when closed.
 class ProductSelectorDialog extends StatefulWidget {
   final List<Map<String, dynamic>> products;
   final String title;
@@ -17,6 +22,7 @@ class ProductSelectorDialog extends StatefulWidget {
   State<ProductSelectorDialog> createState() => _ProductSelectorDialogState();
 }
 
+/// Filters the list as the user types.
 class _ProductSelectorDialogState extends State<ProductSelectorDialog> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
@@ -227,9 +233,7 @@ class _ProductSelectorDialogState extends State<ProductSelectorDialog> {
                                           style: TextStyle(
                                             fontSize: 15,
                                             fontWeight: FontWeight.w600,
-                                            color: isDark
-                                                ? Colors.white
-                                                : AppTheme.primaryColor,
+                                            color: AppTheme.primaryColor,
                                           ),
                                         ),
                                       ),

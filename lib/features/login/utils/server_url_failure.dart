@@ -3,27 +3,28 @@ import 'dart:io';
 
 import 'package:odoo_rpc/odoo_rpc.dart';
 
-/// Turns whatever the server-URL check threw into a sentence that tells the
+const String _untrustedCertificate =
+    'The server\'s security certificate is not trusted. Ask your administrator '
+    'to install a valid certificate.';
+
+/// Turns an error from the server address check into a message that tells the
 /// user what to change.
 ///
-/// The screen used to answer nearly everything with "Unable to connect to
-/// server. Please verify the server URL is correct." — which is true of a typo,
-/// a DNS failure, a server that is down and, most often, an `https://` address
-/// for a server that only speaks plain HTTP. Those need four different actions,
-/// and the one message suggested only the first.
+/// A typo, a DNS failure, a server that is down and an `https://` address for a
+/// server that only speaks HTTP need different actions, so each gets its own
+/// message.
 ///
-/// [scheme] is the protocol the user picked, so the advice can name the
-/// opposite one rather than saying "try switching" and leaving them to work out
-/// which way.
+/// [scheme] is the protocol the user picked, so the advice can name the other
+/// one.
 String serverUrlErrorMessage(Object error, {String? scheme}) {
   final usingHttps = scheme == null || scheme.startsWith('https');
   final otherScheme = usingHttps ? 'http://' : 'https://';
   final msg = error.toString().toLowerCase();
 
-  // TLS first. Pointing https at a plain-HTTP port is the single most common
-  // way to get here, and it arrives as a handshake failure rather than as
-  // anything mentioning the protocol.
-  if (error is HandshakeException || error is TlsException) {
+  // TLS first: `https://` on a plain HTTP port is the most common cause, and it
+  // shows up as a handshake failure that does not mention the protocol.
+  if (error is TlsException) {
+    if (msg.contains('certificate')) return _untrustedCertificate;
     return usingHttps
         ? 'Secure connection failed. This server may not use HTTPS — try '
               'http:// instead.'
@@ -35,9 +36,7 @@ String serverUrlErrorMessage(Object error, {String? scheme}) {
     final osMessage = error.osError?.message.toLowerCase() ?? '';
     final combined = '$msg $osMessage';
 
-    // DNS: the name never resolved, so the URL itself is wrong or the device
-    // cannot reach a nameserver. Nothing about the port or protocol matters
-    // yet.
+    // DNS: the name never resolved, so port and protocol do not matter yet.
     if (combined.contains('failed host lookup') ||
         combined.contains('no address associated') ||
         combined.contains('name or service not known') ||
@@ -66,8 +65,7 @@ String serverUrlErrorMessage(Object error, {String? scheme}) {
         'blocked by a firewall.';
   }
 
-  // An Odoo server answering over the wrong scheme usually redirects rather
-  // than failing outright.
+  // An Odoo server reached over the wrong scheme usually redirects.
   if (error is HttpException ||
       msg.contains('redirect') ||
       msg.contains(' 301') ||
@@ -75,8 +73,8 @@ String serverUrlErrorMessage(Object error, {String? scheme}) {
     return 'The server redirected the request. Try $otherScheme instead.';
   }
 
-  // HTML where JSON was expected: a login page, a proxy error page, or a
-  // web server that is not Odoo at all.
+  // HTML where JSON was expected: a login page, a proxy error page or a web
+  // server that is not Odoo.
   if (error is FormatException ||
       msg.contains('<html') ||
       msg.contains('<!doctype')) {
@@ -86,15 +84,13 @@ String serverUrlErrorMessage(Object error, {String? scheme}) {
 
   if (error is OdooException) return _odooMessage(error, otherScheme);
 
-  if (msg.contains('certificate')) {
-    return 'The server\'s security certificate could not be verified. Try '
-        'http:// if this is an internal server, or contact your administrator.';
-  }
+  if (msg.contains('certificate')) return _untrustedCertificate;
 
   return 'Could not connect to the server. Check the address, the port, and '
       'whether it should be $otherScheme.';
 }
 
+/// Picks the message for an error Odoo or the RPC client reported, by its text.
 String _odooMessage(OdooException error, String otherScheme) {
   final message = error.message.toLowerCase();
 

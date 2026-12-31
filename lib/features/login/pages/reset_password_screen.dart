@@ -7,7 +7,7 @@ import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/services/reset_password_service.dart';
 
-/// Screen for initiating the password reset process via email.
+/// Screen that asks the server to email a password reset link.
 class ResetPasswordScreen extends StatefulWidget {
   final String? url;
   final String? database;
@@ -18,6 +18,7 @@ class ResetPasswordScreen extends StatefulWidget {
   State<ResetPasswordScreen> createState() => _ResetPasswordScreenState();
 }
 
+/// Sends the request and shows the server's answer.
 class _ResetPasswordScreenState extends State<ResetPasswordScreen>
     with TickerProviderStateMixin {
   final _formKey = GlobalKey<FormState>();
@@ -63,6 +64,8 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
     super.dispose();
   }
 
+  /// Validates the email address, asks the server for a reset email and shows
+  /// the message it returns.
   Future<void> _sendResetEmail() async {
     FocusScope.of(context).unfocus();
 
@@ -145,8 +148,8 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
                     fit: BoxFit.cover,
                     colorFilter: ColorFilter.mode(
                       isDark
-                          ? Colors.black.withOpacity(1)
-                          : Colors.white.withOpacity(1),
+                          ? Colors.black.withValues(alpha: 1)
+                          : Colors.white.withValues(alpha: 1),
                       BlendMode.dstATop,
                     ),
                   ),
@@ -316,7 +319,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
               hintStyle: GoogleFonts.manrope(
                 fontSize: 14,
                 fontWeight: FontWeight.w400,
-                color: Colors.black.withOpacity(.4),
+                color: Colors.black.withValues(alpha: .4),
               ),
               prefixIcon: SizedBox(
                 width: 48,
@@ -366,11 +369,8 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
           ),
           const SizedBox(height: 24),
 
-          /// Grows to the message instead of holding a fixed 48px: an
-          /// explanatory error ("reset is not enabled on this server —
-          /// contact your administrator") runs to three lines at 12px, and
-          /// the old fixed height clipped exactly the part that tells the
-          /// user what to do about it.
+          // Grows with the message, since an explanation can run to three
+          // lines.
           AnimatedSize(
             duration: const Duration(milliseconds: 300),
             curve: Curves.easeInOut,
@@ -413,7 +413,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
               style: ElevatedButton.styleFrom(
                 backgroundColor: Colors.black,
                 foregroundColor: Colors.white,
-                disabledBackgroundColor: Colors.black.withOpacity(.75),
+                disabledBackgroundColor: Colors.black.withValues(alpha: .75),
                 disabledForegroundColor: Colors.white,
                 overlayColor: Colors.transparent,
                 surfaceTintColor: Colors.transparent,
@@ -459,9 +459,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
     return Container(
       padding: const EdgeInsets.all(32),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.1),
+        color: Colors.white.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withOpacity(0.3)),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.3)),
       ),
       child: Column(
         children: [
@@ -503,7 +503,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
         style: ElevatedButton.styleFrom(
           backgroundColor: Colors.black,
           foregroundColor: Colors.white,
-          disabledBackgroundColor: Colors.black.withOpacity(.75),
+          disabledBackgroundColor: Colors.black.withValues(alpha: .75),
           disabledForegroundColor: Colors.white,
           overlayColor: Colors.transparent,
           surfaceTintColor: Colors.transparent,

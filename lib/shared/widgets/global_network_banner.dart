@@ -3,13 +3,12 @@ import 'package:flutter/material.dart';
 import '../../core/services/connectivity_service.dart';
 import '../../core/theme/app_theme.dart';
 
-/// Animated full-width banner that appears at the top of the main shell.
+/// Full-width banner at the top of the main shell that reports connectivity.
 ///
-/// - Goes offline → slides down an orange bar with "No internet connection".
-/// - Comes back online → bar turns green with "Back online", then slides up
-///   after 3 seconds.
+/// - Going offline slides down an orange bar.
+/// - Coming back online turns the bar green for 3 seconds, then slides it away.
 ///
-/// The widget has zero height when fully online so it never takes up space.
+/// It has zero height while online, so it takes up no space.
 class GlobalNetworkBanner extends StatefulWidget {
   const GlobalNetworkBanner({super.key});
 
@@ -17,6 +16,7 @@ class GlobalNetworkBanner extends StatefulWidget {
   State<GlobalNetworkBanner> createState() => _GlobalNetworkBannerState();
 }
 
+/// Follows [ConnectivityService] and times the green "back online" bar.
 class _GlobalNetworkBannerState extends State<GlobalNetworkBanner> {
   bool _isOnline = true;
   bool _showBackOnline = false;
@@ -26,7 +26,7 @@ class _GlobalNetworkBannerState extends State<GlobalNetworkBanner> {
   @override
   void initState() {
     super.initState();
-    // Seed from a quick async probe so the banner reflects reality on first build.
+    // The stream only reports changes, so the current state is asked for once.
     ConnectivityService.instance.hasInternetAccess().then((v) {
       if (mounted && _isOnline != v) setState(() => _isOnline = v);
     });
@@ -35,14 +35,12 @@ class _GlobalNetworkBannerState extends State<GlobalNetworkBanner> {
       if (!mounted) return;
       setState(() {
         if (isOnline && !_isOnline) {
-          // Transitioned offline → online: show green banner for 3 s.
           _showBackOnline = true;
           _hideTimer?.cancel();
           _hideTimer = Timer(const Duration(seconds: 3), () {
             if (mounted) setState(() => _showBackOnline = false);
           });
         } else if (!isOnline) {
-          // Went offline: cancel any pending "back online" hide timer.
           _hideTimer?.cancel();
           _showBackOnline = false;
         }
@@ -64,14 +62,16 @@ class _GlobalNetworkBannerState extends State<GlobalNetworkBanner> {
     final bool visible = showOffline || _showBackOnline;
 
     final Color bannerColor = showOffline
-        ? StatusColors.orange // offline
-        : StatusColors.green; // back online
+        ? StatusColors.orange
+        : StatusColors.green;
 
     final String label = showOffline
         ? 'No internet connection'
         : 'Back online — seamless experience restored';
 
-    final IconData icon = showOffline ? Icons.wifi_off_rounded : Icons.wifi_rounded;
+    final IconData icon = showOffline
+        ? Icons.wifi_off_rounded
+        : Icons.wifi_rounded;
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 350),

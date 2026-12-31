@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 
+/// The dashboard's count of receipts and deliveries scheduled for today.
 class OperationsTodaySummary extends StatelessWidget {
   final int incomingCount;
   final int outgoingCount;

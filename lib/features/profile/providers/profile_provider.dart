@@ -1,15 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import '../../../core/services/connectivity_service.dart';
 import '../../../core/services/odoo_session_manager.dart';
 import '../../../core/services/session_service.dart';
 import '../../../core/odoo/odoo_compat.dart';
 import '../../../core/odoo/odoo_version.dart';
 import '../../../core/utils/base64_utils.dart';
 
+/// Loads and saves the signed-in user's profile, and works out which fields the
+/// connected server has and which model stores them.
 class ProfileProvider extends ChangeNotifier {
   bool _isLoading = true;
   Map<String, dynamic>? _userData;
@@ -18,17 +20,23 @@ class ProfileProvider extends ChangeNotifier {
   bool _hasInternet = true;
   List<Map<String, dynamic>> _countries = [];
   List<Map<String, dynamic>> _states = [];
+
+  /// The country [_states] belong to, or are being loaded for.
+  int? _statesCountryId;
+  bool _partnerDetailsKnown = false;
+  bool _disposed = false;
   bool _isLoadingCountries = false;
   bool _isLoadingStates = false;
 
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
 
-  /// The pre-scoping key, shared by every account; dropped on first read.
+  /// A cache key without an account, removed from the device on every read.
   static const String _legacyCacheKeyUser = 'user_profile';
 
-  /// The cached profile is stored per account. One shared blob painted
-  /// account A's name, avatar and numbers on account B until B's fetch
-  /// landed.
+  /// The key the cached profile is stored under, or null when signed out.
+  ///
+  /// It must include the account, or one account's profile is shown for another
+  /// until the fetch completes.
   Future<String?> _userCacheKey() async {
     final key = await _accountKey();
     return key == null ? null : '$_legacyCacheKeyUser|$key';
@@ -37,6 +45,8 @@ class ProfileProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   Map<String, dynamic>? get userData => _userData;
   Uint8List? get userAvatar => _userAvatar;
+
+  /// The user's photo as base64, or null when there is none.
   String? get userAvatarBase64 {
     final val = odooBinaryToBase64(_userData?['image_1920']);
     if (val.isNotEmpty && val != 'false') {
@@ -49,9 +59,17 @@ class ProfileProvider extends ChangeNotifier {
   bool get hasInternet => _hasInternet;
   List<Map<String, dynamic>> get countries => _countries;
   List<Map<String, dynamic>> get states => _states;
+
+  /// The country [states] belong to, or are being loaded for.
+  int? get statesCountryId => _statesCountryId;
+
+  /// Whether the address was read, on this start or an earlier one. Editing it
+  /// without that would replace the stored address with blanks.
+  bool get addressKnown => _partnerDetailsKnown;
   bool get isLoadingCountries => _isLoadingCountries;
   bool get isLoadingStates => _isLoadingStates;
 
+  /// Turns an Odoo value into editable text; `false` and null become empty.
   String normalizeForEdit(dynamic value) {
     if (value == null) return '';
     if (value is bool) return value ? 'true' : '';
@@ -59,11 +77,8 @@ class ProfileProvider extends ChangeNotifier {
     return (s.toLowerCase() == 'false' || s.isEmpty) ? '' : s;
   }
 
-  // ------------------------------------------------------------ discovery
-
-  /// The `res.users` fields the profile read falls back to when the server's
-  /// own field list cannot be discovered. Every one is a plain column or a
-  /// partner-delegated field present on 16 through 19.
+  /// The `res.users` fields to read when the server's own field list cannot be
+  /// discovered. All of them exist on Odoo 16 through 19.
   static const List<String> _fallbackUserFields = [
     'name',
     'login',
@@ -77,12 +92,11 @@ class ProfileProvider extends ChangeNotifier {
 
   /// The `res.partner` fields the profile wants, in read order.
   static const List<String> _wantedPartnerFields = [
-    // `phone` is deliberately absent: it is resolved per server and may live
-    // on res.users instead — see [_getPhoneFieldName].
+    // `phone` is absent because it may live on res.users instead; see
+    // [_getPhoneFieldName].
     'street',
-    // Read even though only the address dialog shows it: that dialog writes
-    // the whole address back, so a street2 that was never read would be
-    // written back as false and wipe the server's value.
+    // The address dialog writes the whole address back, so a street2 that is
+    // not read here would be wiped on the server.
     'street2',
     'city',
     'zip',
@@ -91,8 +105,8 @@ class ProfileProvider extends ChangeNotifier {
     'parent_id',
   ];
 
-  /// Which model owns each row, so availability is checked against the schema
-  /// of the model that actually stores it.
+  /// The model that stores each profile field, whose schema decides whether the
+  /// field is available.
   static const Map<String, String> _profileFieldOwner = {
     'name': 'res.users',
     'login': 'res.users',
@@ -101,8 +115,7 @@ class ProfileProvider extends ChangeNotifier {
     'function': 'res.users',
     'image_1920': 'res.users',
     'company_id': 'res.users',
-    // `phone` and `mobile` are absent on purpose: neither has a fixed owner,
-    // so both are gated on their own resolution instead.
+    // `phone` and `mobile` are absent: their owner differs per server.
     'street': 'res.partner',
     'street2': 'res.partner',
     'city': 'res.partner',
@@ -119,15 +132,17 @@ class ProfileProvider extends ChangeNotifier {
   bool _userFieldsDiscovered = false;
   bool _partnerFieldsDiscovered = false;
 
-  /// Which field holds the mobile number, or null when the server has none.
+  /// The field that holds the mobile number, or null when the server has none.
   String? _partnerMobileFieldNameCache;
 
-  /// Which model it lives on: `res.partner`, or `res.users` for `hr`'s field.
+  /// The model that field is on: `res.partner`, or `res.users` for the field of
+  /// Odoo's `hr` module.
   String? _mobileFieldModel;
   String? _mobileFieldAccountKey;
   bool _mobileFieldResolved = false;
 
-  /// What the *version* says, standing in until the probe answers.
+  /// Whether this Odoo version has a mobile field, used until the server's
+  /// schema has been checked.
   bool? _versionSaysMobileExists;
 
   String? _phoneFieldName;
@@ -135,25 +150,23 @@ class ProfileProvider extends ChangeNotifier {
   String? _phoneFieldAccountKey;
   bool _phoneFieldResolved = false;
 
-  /// True until the probe has run: `res.partner.phone` exists on every
-  /// supported release, so the row is worth showing while the answer is
-  /// unknown.
-  bool get hasPhoneField => _phoneFieldResolved ? _phoneFieldName != null : true;
+  /// Whether the server has a phone field. True until that has been checked,
+  /// since `res.partner.phone` exists on every supported release.
+  bool get hasPhoneField =>
+      _phoneFieldResolved ? _phoneFieldName != null : true;
 
-  /// Null until the first fetch resolves it. False means no field anywhere.
+  /// Whether the server has a mobile field, or null while that is unknown.
   bool? get hasMobileField => _mobileFieldResolved
       ? _partnerMobileFieldNameCache != null
       : _versionSaysMobileExists;
 
-  /// Whether the connected server exposes [field], so the screen can leave the
-  /// row out entirely instead of showing an edit the server cannot store.
+  /// Whether the connected server has [field], so the screen can leave out a
+  /// row the server cannot store.
   ///
-  /// True while discovery has not run: a cached profile then paints its rows
-  /// immediately rather than flashing them away and back.
+  /// True until the schema has been read, so a cached profile shows its rows at
+  /// once.
   bool isProfileFieldAvailable(String field) {
     if (field == 'mobile') return hasMobileField ?? true;
-    // Not checked against the res.partner schema: it may have resolved to
-    // `hr`'s res.users.work_phone instead.
     if (field == 'phone') return hasPhoneField;
     switch (_profileFieldOwner[field]) {
       case 'res.users':
@@ -169,21 +182,20 @@ class ProfileProvider extends ChangeNotifier {
     }
   }
 
-  /// Identity of the connected account, used to scope every cache here.
+  /// Identifies the signed-in account, to scope every cache here.
   Future<String?> _accountKey() async {
     final session = await OdooSessionManager.getCurrentSession();
     if (session == null) return null;
     return '${session.serverUrl}|${session.database}|${session.userId}';
   }
 
-  /// This model's `fields_get`, keyed by field name. Throws on any RPC failure
-  /// — deliberately not swallowed here, so a dropped connection is what the
-  /// caller's own `catch` sees rather than looking identical to "the model
-  /// genuinely has none of these fields".
+  /// Returns the fields of [model] with their type and `related` path.
   ///
-  /// `fields_get`, never a search on `ir.model.fields`: that model grants
-  /// `base.group_user` no access at all on 16–19, so probing it fails for
-  /// every non-admin.
+  /// Throws when the request fails, so callers can tell a dropped connection
+  /// from a model without the field.
+  ///
+  /// Uses `fields_get` because ordinary users have no access to
+  /// `ir.model.fields`.
   Future<Map<String, Map<String, dynamic>>> _describeFields(
     String model,
   ) async {
@@ -205,9 +217,10 @@ class ProfileProvider extends ChangeNotifier {
     );
   }
 
-  /// True when [describe] shows the field is `related` through `employee_id`.
-  /// Odoo reports `related` as a dotted path (`employee_id.mobile_phone`);
-  /// some releases hand it back as a list of segments instead.
+  /// Whether [describe] is a field `related` through `employee_id`.
+  ///
+  /// Odoo reports `related` as a dotted path (`employee_id.mobile_phone`), and
+  /// in some releases as a list of segments.
   bool _isEmployeeBacked(Map<String, dynamic>? describe) {
     final related = describe?['related'];
     if (related is String) return related.startsWith('employee_id.');
@@ -217,12 +230,10 @@ class ProfileProvider extends ChangeNotifier {
     return false;
   }
 
-  /// Whether the signed-in user has an `hr.employee` behind them for the
-  /// company the request runs under.
+  /// Whether the user has an `hr.employee` in the active company.
   ///
-  /// `employee_id` is in `hr`'s `HR_READABLE_FIELDS`, so reading it alone takes
-  /// the same-user sudo path and works for any user, not just HR staff. Odoo
-  /// returns `false` for an unset many2one and `[id, name]` otherwise.
+  /// Reads `employee_id` alone: Odoo lets users read it on their own record
+  /// only when every requested field is self-readable.
   Future<bool> _hasLinkedEmployee() async {
     final session = await OdooSessionManager.getCurrentSession();
     if (session == null) return false;
@@ -240,12 +251,11 @@ class ProfileProvider extends ChangeNotifier {
     return value is List && value.isNotEmpty;
   }
 
-  /// Which field holds the phone number, and on which model.
+  /// Finds the field that holds the phone number, and the model it is on.
   ///
-  /// Probes `res.users` *first*, the reverse of mobile: `res.partner.phone`
-  /// survives on every release, so probing the partner first would always
-  /// win — and the app would quietly display the contact number while Odoo's
-  /// user form shows the employee's Work Phone. They are different fields.
+  /// Checks `res.users` first. `res.partner.phone` exists on every release, but
+  /// with Odoo's `hr` module the user form shows the employee's Work Phone,
+  /// which is a different number.
   Future<String?> _getPhoneFieldName() async {
     final accountKey = await _accountKey();
     if (_phoneFieldAccountKey != accountKey) {
@@ -262,10 +272,8 @@ class ProfileProvider extends ChangeNotifier {
       for (final name in userCandidates) {
         final describe = userFields[name];
         if (describe == null) continue;
-        // An employee-backed field with no linked employee writes to an empty
-        // recordset — the value is dropped with no error — so it counts as
-        // "no field". `continue`, not `break`: a rejected `work_phone` must
-        // not stop a plain stored `x_studio_work_phone` from being found.
+        // Without a linked employee, Odoo drops a value written to such a
+        // field without an error.
         if (_isEmployeeBacked(describe) && !await _hasLinkedEmployee()) {
           continue;
         }
@@ -288,21 +296,21 @@ class ProfileProvider extends ChangeNotifier {
       _phoneFieldResolved = true;
       return null;
     } catch (_) {
-      // Not marked resolved, so a probe that failed on a dropped connection is
-      // retried. `res.partner.phone` exists on every release in the meantime.
+      // Not marked resolved, so the next fetch tries again. Every release has
+      // `res.partner.phone`.
       _phoneFieldName = null;
       _phoneFieldModel = null;
       return 'phone';
     }
   }
 
-  /// Reads one resolved `res.users` field value on its own.
+  /// Reads one `res.users` field of the signed-in user, or null when it is
+  /// empty or cannot be read.
   ///
-  /// Deliberately a separate, single-field read: `res.users.read` only takes
-  /// the same-user sudo path when *every* requested field is self-readable,
-  /// and `hr` puts `work_phone`/`mobile_phone` there. Asked for alone they come
-  /// back for any user; asked for alongside the rest of the profile they lose
-  /// that bypass and fall back to plain ACLs on `hr.employee`.
+  /// Must stay a read of its own. Odoo lets users read `work_phone` and
+  /// `mobile_phone` on their own record only when every requested field is
+  /// self-readable; together with the rest of the profile the read needs access
+  /// to `hr.employee`.
   Future<String?> _readUserFieldValue(String field) async {
     try {
       final session = await OdooSessionManager.getCurrentSession();
@@ -326,6 +334,11 @@ class ProfileProvider extends ChangeNotifier {
     }
   }
 
+  /// Returns the `res.users` fields to read for the profile.
+  ///
+  /// These are the server's own fields without lists, images other than the
+  /// photo, and employee fields. Falls back to [_fallbackUserFields] when the
+  /// schema cannot be read.
   Future<List<String>> _resolveProfileFields() async {
     final accountKey = await _accountKey();
     if (_profileFieldsAccountKey != accountKey) {
@@ -336,8 +349,7 @@ class ProfileProvider extends ChangeNotifier {
       _userFieldsDiscovered = false;
       _partnerFieldsDiscovered = false;
     }
-    // Probed on its own so a transient failure here retries on the next fetch
-    // instead of being short-circuited by the cached user-field list below.
+    // Before the cached list returns, so a failed check is tried again.
     await _ensurePartnerFieldsDiscovered();
 
     final cached = _profileUserFieldsCache;
@@ -352,11 +364,10 @@ class ProfileProvider extends ChangeNotifier {
       described.forEach((name, describe) {
         final type = describe['type']?.toString() ?? '';
         if (skippedTypes.contains(type)) return;
-        // Every image size and avatar variant is base64 — megabytes for
-        // images the profile never shows. Only the one it displays is read.
+        // Every image size and avatar variant is base64, megabytes in all.
         if (type == 'binary' && name != 'image_1920') return;
-        // `fields_get` cannot see that these raise AccessError on read for a
-        // non-HR user, failing the whole profile read with them.
+        // Reading one of these fails the whole read for a user without HR
+        // rights.
         if (_isEmployeeBacked(describe)) return;
         fields.add(name);
       });
@@ -369,17 +380,15 @@ class ProfileProvider extends ChangeNotifier {
       _userFieldsDiscovered = true;
       return fields;
     } catch (_) {
-      // Not cached, so a probe that failed on a dropped connection is retried
-      // rather than pinning the profile to the short list for the session.
+      // Not cached, so the next fetch tries again.
       return _fallbackUserFields;
     }
   }
 
   /// Learns which `res.partner` fields this server defines.
   ///
-  /// A failure leaves [_partnerFieldsDiscovered] false, which reads as
-  /// "unknown" rather than "absent" — the rows keep showing instead of all
-  /// vanishing on one dropped call — and the probe runs again next fetch.
+  /// A failure leaves [_partnerFieldsDiscovered] false, which means "unknown":
+  /// the rows stay visible and the next fetch tries again.
   Future<void> _ensurePartnerFieldsDiscovered() async {
     if (_partnerFieldsDiscovered) return;
     try {
@@ -392,13 +401,10 @@ class ProfileProvider extends ChangeNotifier {
     }
   }
 
-  /// Seeds [hasMobileField] from the server's release before the real probe
-  /// has answered.
+  /// Sets [hasMobileField] from the Odoo version until the schema is checked.
   ///
-  /// Runs ahead of the cached-profile paint: that paint lands well before the
-  /// network fetch, and without a guess [hasMobileField] is null in that gap —
-  /// the screen's `?? true` default then shows the Mobile row on every server,
-  /// Odoo 19 included, until the fetch catches up and hides it again.
+  /// Must run before the cached profile is shown. Otherwise the Mobile row
+  /// appears on servers without that field until the fetch completes.
   Future<void> _primeMobileFieldVersionGuess() async {
     final accountKey = await _accountKey();
     if (_mobileFieldAccountKey != accountKey) {
@@ -413,15 +419,15 @@ class ProfileProvider extends ChangeNotifier {
       final compat = await OdooCompat.current();
       _versionSaysMobileExists = compat.hasMobileField;
     } catch (_) {
-      // Left null: falls through to the screen's own `?? true`.
+      // Left null, which counts as available.
     }
   }
 
-  /// Which field holds the mobile number, and on which model.
+  /// Finds the field that holds the mobile number, and the model it is on.
   ///
-  /// Probes `res.partner` first, then `hr`'s employee-backed field on
-  /// `res.users`. Custom names are checked after the standard one so a stray
-  /// Studio field cannot shadow `res.partner.mobile` on 16/17/18.
+  /// Checks `res.partner` first, then the employee field of Odoo's `hr` module
+  /// on `res.users`. Custom names come after the standard one, so a Studio
+  /// field cannot hide `res.partner.mobile` on Odoo 16 to 18.
   Future<String?> _getPartnerMobileFieldName() async {
     await _primeMobileFieldVersionGuess();
     final accountKey = await _accountKey();
@@ -453,17 +459,13 @@ class ProfileProvider extends ChangeNotifier {
         }
       }
 
-      // `hr` puts `mobile_phone` on res.users, related to
-      // hr.employee.mobile_phone. On Odoo 19, where res.partner.mobile was
-      // removed, that is the only place a mobile number lives — without this
-      // probe the row vanishes on a server that plainly has one.
+      // Odoo 19 has no res.partner.mobile, so `hr`'s res.users.mobile_phone is
+      // the only standard mobile field there.
       final userFields = await _describeFields('res.users');
       const userCandidates = ['mobile_phone', 'x_studio_mobile_phone'];
       for (final name in userCandidates) {
         final describe = userFields[name];
         if (describe == null) continue;
-        // `continue`, not `break`: a rejected `mobile_phone` must not stop a
-        // plain stored `x_studio_mobile_phone` from being found.
         if (_isEmployeeBacked(describe) && !await _hasLinkedEmployee()) {
           continue;
         }
@@ -478,15 +480,14 @@ class ProfileProvider extends ChangeNotifier {
       _mobileFieldResolved = true;
       return null;
     } catch (_) {
-      // Not marked resolved — a probe that failed on a dropped connection must
-      // be retried. Until it succeeds the release's own answer stands.
+      // Not marked resolved, so the next fetch tries again.
       _partnerMobileFieldNameCache = null;
       _mobileFieldModel = null;
       return compat.hasMobileField ? 'mobile' : null;
     }
   }
 
-  /// Inbound: folds a `mobile_phone` key back to the canonical `mobile`.
+  /// Renames a `mobile_phone` key to the app's own `mobile`.
   Map<String, dynamic> _normalizePartnerUpdates(Map<String, dynamic> updates) {
     final out = <String, dynamic>{};
     updates.forEach((key, value) {
@@ -497,17 +498,15 @@ class ProfileProvider extends ChangeNotifier {
     return out;
   }
 
-  /// Outbound: renames `mobile` to whatever res.partner field this server has.
+  /// Renames `mobile` to the `res.partner` field this server has, or drops it
+  /// when there is none.
   Future<Map<String, dynamic>> _preparePartnerUpdatesForServer(
     Map<String, dynamic> normalized,
   ) async {
     if (!normalized.containsKey('mobile')) return normalized;
     final fieldName = await _getPartnerMobileFieldName();
-    // Usable here only when it actually lives on res.partner. It can just as
-    // well be `hr`'s res.users.mobile_phone — renaming to that and sending it
-    // to res.partner makes Odoo reject the whole write for an unrecognized
-    // field, taking phone/website/function down with it. Dropping the key
-    // loses one value; keeping it loses all.
+    // Odoo rejects the whole write for one unknown field, so a mobile field on
+    // res.users must not be sent to res.partner.
     if (fieldName == null || _mobileFieldModel != 'res.partner') {
       final copy = Map<String, dynamic>.from(normalized);
       copy.remove('mobile');
@@ -520,8 +519,7 @@ class ProfileProvider extends ChangeNotifier {
     return copy;
   }
 
-  // ------------------------------------------------------------ lifecycle
-
+  /// Shows the cached profile, then loads the live one and the country list.
   Future<void> initialize() async {
     _startConnectivityListener();
     await loadCachedUser();
@@ -529,34 +527,26 @@ class ProfileProvider extends ChangeNotifier {
     await loadCountries();
   }
 
+  /// Keeps [hasInternet] current while the provider lives.
   void _startConnectivityListener() {
     _connectivitySub?.cancel();
     _connectivitySub = Connectivity().onConnectivityChanged.listen((
       results,
     ) async {
-      final hasNet = await _checkInternet();
-      _hasInternet = hasNet;
-      notifyListeners();
+      await _updateHasInternet();
     });
-
-    _checkInternet().then((hasNet) {
-      _hasInternet = hasNet;
-      notifyListeners();
-    });
+    unawaited(_updateHasInternet());
   }
 
-  Future<bool> _checkInternet() async {
-    try {
-      final result = await InternetAddress.lookup('one.one.one.one');
-      return result.isNotEmpty && result.first.rawAddress.isNotEmpty;
-    } catch (_) {
-      return false;
-    }
+  Future<void> _updateHasInternet() async {
+    final reachable = await ConnectivityService.instance.hasInternetAccess();
+    if (_disposed) return;
+    _hasInternet = reachable;
+    notifyListeners();
   }
 
+  /// Shows the profile stored on the device for this account, if there is one.
   Future<void> loadCachedUser() async {
-    // Ahead of the paint below, not after it — see
-    // [_primeMobileFieldVersionGuess] for why the ordering is the point.
     await _primeMobileFieldVersionGuess();
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -566,20 +556,27 @@ class ProfileProvider extends ChangeNotifier {
       if (cached != null && cached.isNotEmpty) {
         final data = jsonDecode(cached) as Map<String, dynamic>;
         _userData = data;
+        _partnerDetailsKnown = _wantedPartnerFields.any(data.containsKey);
         final img = odooBinaryToBase64(data['image_1920']);
         if (img.isNotEmpty && img != 'false') {
           try {
             _userAvatar = await compute(decodeBase64ToBytes, img);
-          } catch (_) {}
+          } catch (_) {
+            // Not an image: the initials are shown.
+          }
         }
         _isLoading = false;
         notifyListeners();
       }
-    } catch (e) {}
+    } catch (_) {
+      // Unreadable: the profile is fetched next.
+    }
   }
 
-  // ----------------------------------------------------------------- read
-
+  /// Loads the profile from `res.users` and the user's `res.partner`.
+  ///
+  /// Stores it on the device and updates the name and photo the account
+  /// switcher shows. Sets [error] when it fails.
   Future<void> fetchUserProfile() async {
     if (_userData == null) {
       _isLoading = true;
@@ -611,37 +608,30 @@ class ProfileProvider extends ChangeNotifier {
       try {
         res = await readUser(wanted);
       } catch (_) {
-        // A single misbehaving field must not cost the whole profile. Some
-        // modules add non-stored computed fields to res.users whose compute
-        // needs rights an ordinary user does not have, and `fields_get` cannot
-        // see that coming — so the wide read is retried once as the short list
-        // that is known to work on every release.
+        // Modules can add computed fields to res.users that an ordinary user
+        // may not read, so a failed read is retried with the short list.
         _profileUserFieldsCache = null;
         res = await readUser(_fallbackUserFields);
       }
 
       if (res is List && res.isNotEmpty) {
         final data = res.first as Map<String, dynamic>;
+        var partnerRead = true;
 
         final partner = data['partner_id'];
         if (partner != null && partner is List && partner.isNotEmpty) {
           try {
             final mobileFieldName = await _getPartnerMobileFieldName();
-            // `hr`'s res.users.mobile_phone is the common case here on 19.
             final mobileOnUsers = _mobileFieldModel == 'res.users';
             final phoneFieldName = await _getPhoneFieldName();
             final phoneOnUsers = _phoneFieldModel == 'res.users';
 
-            // Only the fields this server defines: Odoo rejects the entire
-            // read for one unrecognized name, which would take the address
-            // and phone down with it.
+            // Odoo rejects the whole read for one unknown field.
             final fields = _partnerFieldsDiscovered
                 ? _wantedPartnerFields
                       .where(_discoveredPartnerFields.contains)
                       .toList()
                 : List<String>.from(_wantedPartnerFields);
-            // Added only when they really live on res.partner: asking this
-            // read for a res.users-only name would fail the whole call.
             if (mobileFieldName != null && !mobileOnUsers) {
               fields.add(mobileFieldName);
             }
@@ -669,14 +659,10 @@ class ProfileProvider extends ChangeNotifier {
                 String? mobileValue;
                 if (mobileFieldName != null) {
                   if (mobileOnUsers) {
-                    // Its own read — see [_readUserFieldValue] for why that
-                    // is what makes it readable for a non-HR user.
                     mobileValue = await _readUserFieldValue(mobileFieldName);
                   } else {
                     // Odoo sends an empty value as the bool `false`, so the
-                    // comparison has to be on the rendered text — comparing
-                    // the raw value to 'false' never matches a bool and
-                    // stored the literal string "false".
+                    // text is compared rather than the raw value.
                     final text = partnerData[mobileFieldName]?.toString() ?? '';
                     if (text.isNotEmpty && text != 'false') {
                       mobileValue = text;
@@ -699,26 +685,43 @@ class ProfileProvider extends ChangeNotifier {
                 data['phone'] = phoneValue ?? '';
               }
             }
-          } catch (e) {}
+          } catch (_) {
+            partnerRead = false;
+          }
         }
+
+        final known = _userData;
+        if (!partnerRead && known != null && known['id'] == data['id']) {
+          // The partner's details keep the values last read. Without them the
+          // address would look empty.
+          for (final entry in known.entries) {
+            data.putIfAbsent(entry.key, () => entry.value);
+          }
+        }
+        _partnerDetailsKnown =
+            partnerRead || _wantedPartnerFields.any(data.containsKey);
 
         _userData = data;
         final img = odooBinaryToBase64(data['image_1920']);
         if (img.isNotEmpty && img != 'false') {
           try {
             _userAvatar = base64Decode(img);
-          } catch (_) {}
+          } catch (_) {
+            // Not an image: the initials are shown.
+          }
+        } else {
+          _userAvatar = null;
         }
 
-        // Every profile save ends in this fetch, so this also carries a rename
-        // or new photo into the account switcher's saved entry.
         try {
           await SessionService.instance.updateStoredAccountProfile(
             session,
             name: data['name']?.toString(),
             imageBase64: img,
           );
-        } catch (_) {}
+        } catch (_) {
+          // The account switcher keeps the old name and photo.
+        }
 
         final prefs = await SharedPreferences.getInstance();
         final cacheKey = await _userCacheKey();
@@ -734,22 +737,15 @@ class ProfileProvider extends ChangeNotifier {
     }
   }
 
-  // ---------------------------------------------------------------- writes
-
-  /// Applies profile edits, routing every field to the model that owns it on
-  /// the connected server.
+  /// Saves profile edits, sending each field to the model that stores it on the
+  /// connected server.
   ///
-  /// `res.users.write` bypasses access rights only when *every* key is
-  /// self-writeable, so the split is per-release rather than fixed: Odoo 19
-  /// takes `phone` there too, 16/17/18 must send it to `res.partner`.
+  /// Users may write their own `res.users` record only when every key is
+  /// self-writeable, so the remaining fields go to `res.partner`. The phone and
+  /// mobile numbers go to the field found in this server's schema.
   ///
-  /// `mobile` cannot be classified from that release-based set at all — which
-  /// model owns it depends on this server's schema — so it is routed
-  /// separately, using the resolved field name whenever that lives on
-  /// `res.users`.
-  ///
-  /// Throws if the server rejects either write, so the caller can tell the user
-  /// the change did not stick.
+  /// Throws when the server rejects a write. The `res.users` write may already
+  /// be saved by then, so the profile is reloaded in any case.
   Future<void> saveProfileEdits(Map<String, dynamic> changes) async {
     if (changes.isEmpty) return;
 
@@ -761,24 +757,17 @@ class ProfileProvider extends ChangeNotifier {
 
     final remaining = Map<String, dynamic>.from(changes);
     if (remaining.containsKey('mobile')) {
-      // Never classified by the release-based set: which model owns it depends
-      // on this server's schema — a plain res.partner.mobile, `hr`'s
-      // res.users.mobile_phone, a Studio field, or nothing at all.
       final value = remaining.remove('mobile');
       await _getPartnerMobileFieldName();
       final resolvedField = _partnerMobileFieldNameCache;
       if (_mobileFieldModel == 'res.users' && resolvedField != null) {
         userUpdates[resolvedField] = value;
       } else {
-        // res.partner, or unresolved: `_preparePartnerUpdatesForServer`
-        // renames or drops it per this server's schema.
+        // [_preparePartnerUpdatesForServer] renames or drops it.
         partnerUpdates['mobile'] = value;
       }
     }
 
-    // Same treatment as mobile, and for the same reason: `hr`'s
-    // res.users.work_phone and res.partner.phone are different fields holding
-    // different numbers, so the release-based set cannot decide this either.
     if (remaining.containsKey('phone')) {
       final value = remaining.remove('phone');
       final resolvedPhone = await _getPhoneFieldName();
@@ -805,12 +794,6 @@ class ProfileProvider extends ChangeNotifier {
         await _writePartnerFields(partnerUpdates);
       }
     } finally {
-      // One refetch for the whole save rather than one per model — a refetch
-      // between the two writes would paint a half-applied profile. In a
-      // `finally` because a save can be *partly* applied: the res.users write
-      // commits before a failing res.partner write, and without this the
-      // screen would keep showing the old name, re-send it on every retry,
-      // and never agree with the server.
       await fetchUserProfile();
     }
   }
@@ -831,6 +814,7 @@ class ProfileProvider extends ChangeNotifier {
     });
   }
 
+  /// Writes [updates] to the user's own partner record.
   Future<void> _writePartnerFields(Map<String, dynamic> updates) async {
     final partnerId = _userData?['partner_id'];
     if (partnerId == null || partnerId is! List || partnerId.isEmpty) {
@@ -851,13 +835,16 @@ class ProfileProvider extends ChangeNotifier {
     });
   }
 
+  /// Saves a photo for the user and reloads the profile.
   Future<void> updateProfileImage(String base64Image) async {
     await _writeUserFields({'image_1920': base64Image});
     await fetchUserProfile();
   }
 
-  /// Writes the address as one payload. Only the fields this server defines are
-  /// sent, so a release that dropped one of them does not fail the whole write.
+  /// Saves the address in one write and reloads the profile.
+  ///
+  /// Fields this server does not define are left out, because Odoo rejects the
+  /// whole write for one unknown field.
   Future<void> updateAddressFields(Map<String, dynamic> addressData) async {
     final partnerId = _userData?['partner_id'];
     if (partnerId == null || partnerId is! List || partnerId.isEmpty) {
@@ -883,6 +870,8 @@ class ProfileProvider extends ChangeNotifier {
     await fetchUserProfile();
   }
 
+  /// Returns the `id` and `name` of the user's parent company, or null when
+  /// there is none or it cannot be read.
   Future<Map<String, dynamic>?> loadRelatedCompany() async {
     try {
       final partnerId = _userData?['partner_id'];
@@ -918,6 +907,8 @@ class ProfileProvider extends ChangeNotifier {
     }
   }
 
+  /// Sets the parent company of the user's partner, or removes it when
+  /// [companyId] is null.
   Future<void> updateRelatedCompany(int? companyId) async {
     final partnerId = _userData?['partner_id'];
     if (partnerId == null || partnerId is! List || partnerId.isEmpty) {
@@ -942,21 +933,22 @@ class ProfileProvider extends ChangeNotifier {
     }
   }
 
-  // ------------------------------------------------------ countries/states
-
+  /// Loads [countries]. A failure keeps the list as it is.
   Future<void> loadCountries() async {
     _isLoadingCountries = true;
     notifyListeners();
 
     try {
       _countries = await fetchCountries();
-    } catch (e) {
+    } catch (_) {
+      // The list stays as it is.
     } finally {
       _isLoadingCountries = false;
       notifyListeners();
     }
   }
 
+  /// Reads all countries from Odoo without storing them; see [loadCountries].
   Future<List<Map<String, dynamic>>> fetchCountries() async {
     final result = await OdooSessionManager.callKwWithCompany({
       'model': 'res.country',
@@ -970,19 +962,31 @@ class ProfileProvider extends ChangeNotifier {
     return result is List ? result.cast<Map<String, dynamic>>() : [];
   }
 
+  /// Loads [states] for a country. The list is empty until they arrive, and
+  /// when they cannot be read.
+  ///
+  /// The answer for a country picked earlier is dropped.
   Future<void> loadStates(int countryId) async {
+    _statesCountryId = countryId;
+    _states = [];
     _isLoadingStates = true;
     notifyListeners();
 
     try {
-      _states = await fetchStates(countryId);
-    } catch (e) {
+      final loaded = await fetchStates(countryId);
+      if (_statesCountryId == countryId) _states = loaded;
+    } catch (_) {
+      // Forgotten, so opening the address again tries once more.
+      if (_statesCountryId == countryId) _statesCountryId = null;
     } finally {
-      _isLoadingStates = false;
-      notifyListeners();
+      if (_statesCountryId == countryId || _statesCountryId == null) {
+        _isLoadingStates = false;
+        notifyListeners();
+      }
     }
   }
 
+  /// Reads a country's states from Odoo without storing them; see [loadStates].
   Future<List<Map<String, dynamic>>> fetchStates(int countryId) async {
     final result = await OdooSessionManager.callKwWithCompany({
       'model': 'res.country.state',
@@ -1000,6 +1004,8 @@ class ProfileProvider extends ChangeNotifier {
     return result is List ? result.cast<Map<String, dynamic>>() : [];
   }
 
+  /// Joins the address parts of [data] that are set, or returns
+  /// `No address set`.
   String formatAddress(Map<String, dynamic> data) {
     final parts = [
       if (data['street'] != null &&
@@ -1034,27 +1040,15 @@ class ProfileProvider extends ChangeNotifier {
     return parts.isNotEmpty ? parts.join(', ') : 'No address set';
   }
 
-  void clearStates() {
-    _states = [];
-    notifyListeners();
-  }
-
-  Future<void> logout() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.clear();
-    } catch (e) {
-      _error = 'Logout failed: $e';
-      rethrow;
-    }
-  }
-
   @override
   void dispose() {
+    _disposed = true;
     _connectivitySub?.cancel();
     super.dispose();
   }
 
+  /// Drops the profile and everything learned about the server, for use when
+  /// the signed-in account changes.
   void resetState() {
     _isLoading = true;
     _userData = null;
@@ -1063,11 +1057,11 @@ class ProfileProvider extends ChangeNotifier {
     _hasInternet = true;
     _countries = [];
     _states = [];
+    _statesCountryId = null;
+    _partnerDetailsKnown = false;
     _isLoadingCountries = false;
     _isLoadingStates = false;
 
-    // This provider outlives the account, so every schema answer resolved
-    // against the old server has to go with it.
     _profileUserFieldsCache = null;
     _profileFieldsAccountKey = null;
     _discoveredUserFields = {};

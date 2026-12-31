@@ -4,11 +4,23 @@ import '../../../core/exceptions/odoo_error_mapper.dart';
 import '../../../core/services/connectivity_service.dart';
 import '../theme/app_theme.dart';
 
-/// Centralized manager for analyzing and mapping errors to user-friendly messages.
+/// Turns errors into the title, message and icon that error screens show.
 class ErrorManager {
-  /// Analyzes an [error] object and returns structured [ErrorInfo].
+  /// Classifies [error], which can be an exception or its text.
+  ///
+  /// The checks run in order: Odoo's own message for the user, access rights
+  /// (`AccessError`), missing module, connection, sign-in, other missing
+  /// permissions, then a general server error.
   static ErrorInfo analyzeError(Object error) {
-    final errorString = error.toString();
+    final errorString = OdooErrorMapper.textOf(error);
+
+    if (OdooErrorMapper.businessMessage(error) != null) {
+      return _serverError(error);
+    }
+
+    // First, because Odoo's text for it names the model and could be taken for
+    // a missing module.
+    if (errorString.contains('AccessError')) return _accessError;
 
     if (_isModuleError(errorString)) {
       return _createModuleError(errorString);
@@ -35,11 +47,8 @@ class ErrorManager {
       );
     }
 
-    // Errors are frequently stored as already-stringified text (e.g.
-    // provider `_error` fields), which loses the typed exception checks
-    // above — fall back to recognizing common network-failure text so a
-    // dropped connection still gets a "can't reach server" message instead
-    // of the generic server-error fallback below.
+    // Providers often store errors as text, which loses the exception type, so
+    // connection failures are also recognised by their wording.
     if (_isNetworkError(errorString)) {
       return ErrorInfo(
         type: ErrorType.network,
@@ -62,47 +71,47 @@ class ErrorManager {
       );
     }
 
-    if (_isAccessError(errorString)) {
-      return ErrorInfo(
-        type: ErrorType.permission,
-        title: 'Access Denied',
-        message:
-            'You don\'t have permission to access this feature. Please contact your administrator.',
-        icon: Icons.block_rounded,
-        color: StatusColors.red,
-      );
-    }
+    if (_isAccessError(errorString)) return _accessError;
 
-    return ErrorInfo(
-      type: ErrorType.server,
-      title: 'Server Error',
-      message: OdooErrorMapper.toUserMessage(error),
-      icon: Icons.error_outline_rounded,
-      color: StatusColors.red,
-    );
+    return _serverError(error);
   }
 
+  static final ErrorInfo _accessError = ErrorInfo(
+    type: ErrorType.permission,
+    title: 'Access Denied',
+    message:
+        'You don\'t have permission to access this feature. Please contact your administrator.',
+    icon: Icons.block_rounded,
+    color: StatusColors.red,
+  );
+
+  static ErrorInfo _serverError(Object error) => ErrorInfo(
+    type: ErrorType.server,
+    title: 'Server Error',
+    message: OdooErrorMapper.toUserMessage(error),
+    icon: Icons.error_outline_rounded,
+    color: StatusColors.red,
+  );
+
+  /// Whether the text reads like a missing Odoo module or model.
   static bool _isModuleError(String error) {
     final lowerError = error.toLowerCase();
+    // A deleted record, whose text also says "does not exist".
+    if (error.contains('MissingError')) return false;
 
-    return error.contains('KeyError') ||
+    return OdooErrorMapper.missingModelPattern.hasMatch(error) ||
         lowerError.contains('data model') &&
             lowerError.contains('not available') ||
         lowerError.contains('missing module') ||
         lowerError.contains('model') && lowerError.contains('not found') ||
         lowerError.contains('model') && lowerError.contains('does not exist') ||
-        lowerError.contains('stock.') &&
-            (lowerError.contains('not') || lowerError.contains('error')) ||
-        lowerError.contains('product.') &&
-            (lowerError.contains('not') || lowerError.contains('error')) ||
         lowerError.contains('module') && lowerError.contains('not installed') ||
         lowerError.contains('app') && lowerError.contains('not installed') ||
-        lowerError.contains('404') &&
-            (lowerError.contains('stock') || lowerError.contains('product')) ||
         lowerError.contains('required app') ||
         lowerError.contains('required module');
   }
 
+  /// Whether the text reads like a connection failure.
   static bool _isNetworkError(String error) {
     final lowerError = error.toLowerCase();
     return lowerError.contains('socketexception') ||
@@ -114,6 +123,7 @@ class ErrorManager {
         lowerError.contains('timed out');
   }
 
+  /// Whether the text reads like a failed or expired sign-in.
   static bool _isAuthError(String error) {
     final lowerError = error.toLowerCase();
     return lowerError.contains('authentication') ||
@@ -124,6 +134,7 @@ class ErrorManager {
         lowerError.contains('uid') && lowerError.contains('context');
   }
 
+  /// Whether the text reads like missing access rights.
   static bool _isAccessError(String error) {
     final lowerError = error.toLowerCase();
     return lowerError.contains('access denied') ||
@@ -131,6 +142,8 @@ class ErrorManager {
         lowerError.contains('permission') && lowerError.contains('denied');
   }
 
+  /// Builds the "Module Not Installed" error, naming the model and the app
+  /// found in the text.
   static ErrorInfo _createModuleError(String errorString) {
     String? modelName;
     String? moduleName;
@@ -202,6 +215,7 @@ class ErrorManager {
     );
   }
 
+  /// Returns the name of the Odoo app that provides [model].
   static String _getModuleNameFromModel(String model) {
     final lowerModel = model.toLowerCase();
 
@@ -241,7 +255,7 @@ class ErrorManager {
   }
 }
 
-/// Data class containing structured error information for UI display.
+/// What an error screen shows for one error.
 class ErrorInfo {
   final ErrorType type;
   final String title;
@@ -262,6 +276,7 @@ class ErrorInfo {
   });
 }
 
+/// Kind of problem an [ErrorInfo] describes.
 enum ErrorType {
   moduleNotInstalled,
   network,

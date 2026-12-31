@@ -1,15 +1,24 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/decimal_input.dart';
 
-/// A simple utility class for showing a modal quantity input dialog.
+/// Dialog that asks for a quantity.
 class QuantityDialog {
+  /// Shows the dialog with [initialValue] filled in and returns the number
+  /// entered.
+  ///
+  /// Returns null when the user cancels, and also when the text is not a number.
+  /// Zero and negative numbers are returned as they are, so the caller has to
+  /// check the range.
   static Future<double?> show(
     BuildContext context, {
     String title = 'Enter Quantity',
     double initialValue = 1.0,
   }) {
-    final controller = TextEditingController(text: initialValue.toString());
+    final controller = TextEditingController(
+      text: formatDecimalInput(initialValue),
+    );
 
     return showDialog<double>(
       context: context,
@@ -33,7 +42,6 @@ class QuantityDialog {
                 ),
               ),
               const SizedBox(height: 10),
-              // §6 — quantity/numeric field.
               TextFormField(
                 controller: controller,
                 keyboardType: const TextInputType.numberWithOptions(
@@ -58,7 +66,7 @@ class QuantityDialog {
                   filled: true,
                   fillColor: isDark ? Colors.grey[850] : AppTheme.inputFill,
                   enabledBorder: OutlineInputBorder(
-                    borderSide: BorderSide.none,
+                    borderSide: AppTheme.restingBorderSide(isDark),
                     borderRadius: BorderRadius.circular(AppRadius.segment),
                   ),
                   focusedBorder: OutlineInputBorder(
@@ -72,7 +80,7 @@ class QuantityDialog {
               ),
             ],
           ),
-          actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
           actions: [
             Row(
               children: [
@@ -91,7 +99,7 @@ class QuantityDialog {
                     height: 48,
                     child: ElevatedButton(
                       onPressed: () {
-                        final value = double.tryParse(controller.text);
+                        final value = parseDecimalInput(controller.text);
                         Navigator.pop(ctx, value);
                       },
                       child: const Text(

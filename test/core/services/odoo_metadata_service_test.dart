@@ -43,6 +43,11 @@ void main() {
       expiresAt: DateTime.now().add(const Duration(hours: 1)),
     );
 
+    // The manager only reuses a client that belongs to the current session
+    // (same user, same server); any other client is replaced by a real one.
+    when(() => mockClient.sessionId).thenReturn(odooSession);
+    when(() => mockClient.baseURL).thenReturn('https://test.odoo.com');
+
     OdooSessionManager.setClientForTesting(mockClient);
     OdooSessionManager.setSessionForTesting(dummySession);
     OdooMetadataService.reset();
@@ -99,12 +104,27 @@ void main() {
       verify(() => mockClient.callKw(any())).called(2);
     });
 
-    test('hasModel returns false if fallback also fails', () async {
-      when(() => mockClient.callKw(any())).thenThrow(Exception('Both failed'));
+    test('hasModel returns false if fallback says model is missing', () async {
+      when(
+        () => mockClient.callKw(any()),
+      ).thenThrow(Exception("Invalid model name 'test.fail'"));
 
       final result = await OdooMetadataService.hasModel('test.fail');
 
       expect(result, isFalse);
+    });
+
+    test('hasModel assumes present if fallback fails otherwise', () async {
+      // Not proof the model is missing (e.g. an access error): the real fetch
+      // goes ahead and reports its own error, and nothing is cached.
+      when(() => mockClient.callKw(any())).thenThrow(Exception('Both failed'));
+
+      final result = await OdooMetadataService.hasModel('test.fail');
+
+      expect(result, isTrue);
+      clearInteractions(mockClient);
+      await OdooMetadataService.hasModel('test.fail');
+      verify(() => mockClient.callKw(any())).called(2);
     });
 
     test('hasModel uses cache', () async {

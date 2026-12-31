@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 import '../../core/services/offline_error_handler.dart';
 
-/// A wrapper widget that initializes and updates the global [OfflineErrorHandler] to monitor network status.
+/// Starts the app-wide connectivity messages for as long as [child] is shown.
+///
+/// Hands its own context to [OfflineErrorHandler], which shows a message when
+/// the internet connection or the Odoo server is lost or comes back. Those
+/// messages need a [Navigator] above this widget.
 class ConnectivityListenerWidget extends StatefulWidget {
   final Widget child;
 
@@ -12,6 +16,7 @@ class ConnectivityListenerWidget extends StatefulWidget {
       _ConnectivityListenerWidgetState();
 }
 
+/// Keeps the context held by [OfflineErrorHandler] up to date.
 class _ConnectivityListenerWidgetState
     extends State<ConnectivityListenerWidget> {
   @override

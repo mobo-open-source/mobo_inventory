@@ -2,10 +2,15 @@ import 'package:flutter/material.dart';
 import '../../../core/const/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 
-/// Themed wrapper around `showDatePicker` so every date picker in the app
-/// uses the same Mobo colours (primary header, primary selection, primary
-/// "today" border).
+/// Themed wrapper around `showDatePicker`, so every date picker uses the same
+/// Mobo colours.
 class MoboDatePicker {
+  /// Opens the picker and returns the chosen date, or null when cancelled.
+  ///
+  /// [initialDate] defaults to today and the range to 2000 through 2100. All
+  /// three are cut down to whole days and [initialDate] is moved into the
+  /// range, because `showDatePicker` asserts that it lies between [firstDate]
+  /// and [lastDate] down to the time of day.
   static Future<DateTime?> show({
     required BuildContext context,
     DateTime? initialDate,
@@ -16,12 +21,6 @@ class MoboDatePicker {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     const primary = primaryColor;
 
-    // showDatePicker asserts firstDate <= initialDate <= lastDate down to the
-    // exact time-of-day, so stray hours/minutes (from DateTime.now()) or a
-    // stored date that's since fallen before firstDate (e.g. an existing
-    // scheduled date reopened on a later day) can trip the assertion and
-    // crash. Normalize to date-only and clamp into range to make the picker
-    // always openable regardless of what callers pass in.
     DateTime dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
     final effectiveFirst = dateOnly(firstDate ?? DateTime(2000));
@@ -50,7 +49,6 @@ class MoboDatePicker {
               onSurface: isDark ? Colors.white : Colors.black,
             ),
             datePickerTheme: DatePickerThemeData(
-              // §19 dialog: flat, white / #1E1E1E, radius 20.
               backgroundColor: isDark ? AppTheme.darkSurface : Colors.white,
               elevation: 0,
               shadowColor: Colors.transparent,

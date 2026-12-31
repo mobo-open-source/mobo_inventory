@@ -3,7 +3,11 @@ import 'package:lottie/lottie.dart';
 
 import '../../core/theme/app_theme.dart';
 
-/// A generic placeholder widget displayed when a list or view has no data.
+/// Placeholder shown when a list or view has no data.
+///
+/// Draws the [lottieAsset] animation, or an inbox icon when it is null or fails
+/// to load, then the [title] and [subtitle]. The button appears only when both
+/// [actionLabel] and [onAction] are set.
 class EmptyState extends StatelessWidget {
   final String title;
   final String? subtitle;
@@ -59,8 +63,6 @@ class EmptyState extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               illustration,
-              // Room under the animation, so the message and the action sit
-              // a little lower than the illustration.
               const SizedBox(height: 36),
               Text(
                 title,

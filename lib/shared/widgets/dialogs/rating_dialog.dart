@@ -5,9 +5,9 @@ import '../../../core/theme/app_theme.dart';
 
 /// In-app rating prompt.
 ///
-/// A rating of 4-5 hands off to the store review flow and stops asking;
-/// 1-3 collects the score by email and backs off for six months. "Skip for
-/// Now" persists nothing, so the prompt returns on the next launch.
+/// [onGoodReview] runs for 4 or 5 stars and [onBadReview] for fewer; both get
+/// the rating and an empty comment. "Skip for Now" runs neither and saves
+/// nothing, so the prompt can come back on the next launch.
 class CustomRatingDialog extends StatefulWidget {
   final Function(double, String) onGoodReview;
   final Function(double, String) onBadReview;
@@ -21,20 +21,22 @@ class CustomRatingDialog extends StatefulWidget {
   @override
   State<CustomRatingDialog> createState() => _CustomRatingDialogState();
 
+  /// Shows the prompt with the app's standard [ReviewService] handling.
+  ///
+  /// A good rating opens the store review and stops asking. A low one opens an
+  /// email with the score and waits six months.
   static Future<void> show(BuildContext context) {
     return showDialog(
       context: context,
       barrierDismissible: true,
       builder: (context) {
         return CustomRatingDialog(
-          /// 4-5 stars — hand off to the store review flow and stop asking.
           onGoodReview: (rating, comment) async {
             Navigator.pop(context);
             await ReviewService().neverAskAgain();
             await ReviewService().forceRequestReview();
           },
 
-          /// 1-3 stars — collect the feedback by email and back off 6 months.
           onBadReview: (rating, comment) async {
             Navigator.pop(context);
             await ReviewService().postponeReview(const Duration(days: 180));
@@ -46,6 +48,7 @@ class CustomRatingDialog extends StatefulWidget {
   }
 }
 
+/// Holds the chosen rating, which starts at five stars.
 class _CustomRatingDialogState extends State<CustomRatingDialog> {
   double _rating = 5.0;
 
@@ -61,8 +64,7 @@ class _CustomRatingDialogState extends State<CustomRatingDialog> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    /// The action button inverts in dark mode — a near-black fill would
-    /// disappear against the dark card.
+    // Inverted in dark mode, where a near-black button would disappear.
     final Color actionBackground = isDark ? Colors.white : AppTheme.dark;
     final Color actionForeground = isDark ? AppTheme.dark : Colors.white;
 
@@ -99,7 +101,6 @@ class _CustomRatingDialogState extends State<CustomRatingDialog> {
             ),
             const SizedBox(height: 24),
 
-            /// Filled stars are solid gold; the remainder are gold outlines.
             RatingBar(
               initialRating: _rating,
               minRating: 1,

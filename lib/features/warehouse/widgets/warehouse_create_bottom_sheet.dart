@@ -1,16 +1,21 @@
 import 'package:flutter/material.dart';
+import 'package:loading_animation_widget/loading_animation_widget.dart';
 import '../../../core/theme/app_theme.dart';
 import '../providers/warehouse_provider.dart';
 
+/// Bottom sheet for creating a warehouse.
 class WarehouseCreateBottomSheet extends StatefulWidget {
   final WarehouseProvider provider;
   const WarehouseCreateBottomSheet({super.key, required this.provider});
 
   @override
-  State<WarehouseCreateBottomSheet> createState() => _WarehouseCreateBottomSheetState();
+  State<WarehouseCreateBottomSheet> createState() =>
+      _WarehouseCreateBottomSheetState();
 }
 
-class _WarehouseCreateBottomSheetState extends State<WarehouseCreateBottomSheet> {
+/// Holds the form, the companies to choose from and the submitting state.
+class _WarehouseCreateBottomSheetState
+    extends State<WarehouseCreateBottomSheet> {
   final _formKey = GlobalKey<FormState>();
   final _nameCtrl = TextEditingController();
   final _codeCtrl = TextEditingController();
@@ -55,10 +60,13 @@ class _WarehouseCreateBottomSheetState extends State<WarehouseCreateBottomSheet>
     });
   }
 
+  /// Takes over the company's address and suggests a warehouse name.
+  ///
+  /// A name is only suggested while the field is empty or holds an earlier
+  /// suggestion.
   Future<void> _onCompanyChanged(int companyId) async {
     final provider = widget.provider;
     try {
-
       final detail = await provider.fetchCompanyDetail(companyId);
       if (detail != null) {
         final partner = detail['partner_id'];
@@ -70,15 +78,14 @@ class _WarehouseCreateBottomSheetState extends State<WarehouseCreateBottomSheet>
 
         final count = await provider.getWarehouseCountByCompany(companyId);
         final compName = (detail['name'] ?? '').toString();
-        if (_nameCtrl.text.trim().isEmpty || _nameCtrl.text.contains('warehouse #')) {
+        if (_nameCtrl.text.trim().isEmpty ||
+            _nameCtrl.text.contains('warehouse #')) {
           setState(() {
             _nameCtrl.text = '$compName - warehouse # ${count + 1}';
           });
         }
       }
-    } catch (_) {
-
-    }
+    } catch (_) {}
   }
 
   Future<void> _submit() async {
@@ -95,15 +102,15 @@ class _WarehouseCreateBottomSheetState extends State<WarehouseCreateBottomSheet>
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to create warehouse: $e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Failed to create warehouse: $e')));
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
   }
 
-  /// §6 — field label above the input, with the red required marker.
+  /// A field label, with a red marker when [isRequired].
   Widget _fieldLabel(String text, bool isDark, {bool isRequired = false}) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
@@ -130,7 +137,7 @@ class _WarehouseCreateBottomSheetState extends State<WarehouseCreateBottomSheet>
     );
   }
 
-  /// §6 — filled field, transparent border, primary focus ring, red on error.
+  /// A filled field with a primary focus ring, red on error.
   InputDecoration _fieldDecoration(bool isDark, {String? hintText}) {
     OutlineInputBorder border(Color color, [double width = 1]) =>
         OutlineInputBorder(
@@ -147,8 +154,8 @@ class _WarehouseCreateBottomSheetState extends State<WarehouseCreateBottomSheet>
       filled: true,
       fillColor: isDark ? Colors.grey[850] : AppTheme.inputFill,
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-      border: border(Colors.transparent),
-      enabledBorder: border(Colors.transparent),
+      border: border(AppTheme.restingBorderColor(isDark)),
+      enabledBorder: border(AppTheme.restingBorderColor(isDark)),
       focusedBorder: border(AppTheme.primaryColor, 2),
       errorBorder: border(StatusColors.red),
       focusedErrorBorder: border(StatusColors.red, 2),
@@ -222,7 +229,9 @@ class _WarehouseCreateBottomSheetState extends State<WarehouseCreateBottomSheet>
                         isDark,
                         hintText: 'Enter warehouse name',
                       ),
-                      validator: (v) => (v == null || v.trim().isEmpty) ? 'Name is required' : null,
+                      validator: (v) => (v == null || v.trim().isEmpty)
+                          ? 'Name is required'
+                          : null,
                     ),
                     const SizedBox(height: 12),
                     _fieldLabel('Short Name (Code)', isDark, isRequired: true),
@@ -239,11 +248,13 @@ class _WarehouseCreateBottomSheetState extends State<WarehouseCreateBottomSheet>
                         return null;
                       },
                       onChanged: (v) {
-
                         final upper = v.toUpperCase();
                         if (upper != v) {
                           final sel = _codeCtrl.selection;
-                          _codeCtrl.value = TextEditingValue(text: upper, selection: sel);
+                          _codeCtrl.value = TextEditingValue(
+                            text: upper,
+                            selection: sel,
+                          );
                         }
                       },
                     ),
@@ -255,7 +266,7 @@ class _WarehouseCreateBottomSheetState extends State<WarehouseCreateBottomSheet>
                             child: LinearProgressIndicator(minHeight: 2),
                           )
                         : DropdownButtonFormField<int>(
-                            value: _selectedCompanyId,
+                            initialValue: _selectedCompanyId,
                             decoration: _fieldDecoration(isDark),
                             borderRadius: BorderRadius.circular(AppRadius.lg),
                             elevation: 4,
@@ -264,10 +275,12 @@ class _WarehouseCreateBottomSheetState extends State<WarehouseCreateBottomSheet>
                                 ? AppTheme.darkPopupSurface
                                 : Colors.white,
                             items: _companies
-                                .map((c) => DropdownMenuItem<int>(
-                                      value: c['id'] as int,
-                                      child: Text((c['name'] ?? '').toString()),
-                                    ))
+                                .map(
+                                  (c) => DropdownMenuItem<int>(
+                                    value: c['id'] as int,
+                                    child: Text((c['name'] ?? '').toString()),
+                                  ),
+                                )
                                 .toList(),
                             onChanged: (v) async {
                               setState(() => _selectedCompanyId = v);
@@ -275,7 +288,8 @@ class _WarehouseCreateBottomSheetState extends State<WarehouseCreateBottomSheet>
                                 await _onCompanyChanged(v);
                               }
                             },
-                            validator: (v) => v == null ? 'Please select a company' : null,
+                            validator: (v) =>
+                                v == null ? 'Please select a company' : null,
                           ),
                     const SizedBox(height: 24),
                   ],
@@ -303,10 +317,9 @@ class _WarehouseCreateBottomSheetState extends State<WarehouseCreateBottomSheet>
                     child: ElevatedButton.icon(
                       onPressed: _submitting ? null : _submit,
                       icon: _submitting
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          ? LoadingAnimationWidget.staggeredDotsWave(
+                              color: Colors.white,
+                              size: 20,
                             )
                           : const Icon(Icons.check),
                       label: Text(
@@ -320,6 +333,15 @@ class _WarehouseCreateBottomSheetState extends State<WarehouseCreateBottomSheet>
                         elevation: 0,
                         backgroundColor: theme.primaryColor,
                         foregroundColor: Colors.white,
+                        // Keeps its colour behind the spinner while creating.
+                        disabledBackgroundColor: _submitting
+                            ? theme.primaryColor
+                            : AppTheme.disabledButtonFillFor(
+                                theme.brightness == Brightness.dark,
+                              ),
+                        disabledForegroundColor: _submitting
+                            ? Colors.white
+                            : AppTheme.disabledButtonText,
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(AppRadius.md),

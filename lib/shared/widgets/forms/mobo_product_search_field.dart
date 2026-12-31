@@ -8,18 +8,20 @@ import '../../../core/theme/app_theme.dart';
 import '../../services/product_search_service.dart';
 import '../../../core/utils/base64_utils.dart';
 
-/// Inline, always-on-screen product search field with a live suggestions
-/// overlay — the search-as-you-type replacement for the old full-screen
-/// "select a product" bottom sheet.
+/// Product search field for adding lines to a document.
 ///
-/// Typing filters the catalog live; tapping a suggestion adds it immediately
-/// (quantity defaults to 1, editable afterwards in the line list) via
-/// [onProductAdded], then clears itself so it's ready for the next product.
+/// Typing searches the Odoo catalogue and lists the matches under the field.
+/// Choosing one calls [onProductAdded] with a map of `product` (the Odoo
+/// record), `quantity` (always 1.0) and `unit_price` (the list price), then
+/// clears the field for the next product.
 class MoboProductSearchField extends StatefulWidget {
   final bool isDark;
   final String label;
   final String hintText;
   final ValueChanged<Map<String, dynamic>> onProductAdded;
+
+  /// Marks the label with a red asterisk.
+  final bool isRequired;
 
   const MoboProductSearchField({
     super.key,
@@ -27,13 +29,14 @@ class MoboProductSearchField extends StatefulWidget {
     required this.onProductAdded,
     this.label = 'Search Product to Add',
     this.hintText = 'Search products...',
+    this.isRequired = false,
   });
 
   @override
-  State<MoboProductSearchField> createState() =>
-      _MoboProductSearchFieldState();
+  State<MoboProductSearchField> createState() => _MoboProductSearchFieldState();
 }
 
+/// Runs the search and scrolls the field up to make room for its results.
 class _MoboProductSearchFieldState extends State<MoboProductSearchField> {
   final ProductSearchService _service = ProductSearchService();
   final TextEditingController _controller = TextEditingController();
@@ -41,9 +44,10 @@ class _MoboProductSearchFieldState extends State<MoboProductSearchField> {
   final GlobalKey _fieldKey = GlobalKey();
   bool _hasFocus = false;
 
-  /// Height kept under the field while it is focused: room for the
-  /// suggestions box, and scroll extent so the field can reach the top even
-  /// when it sits near the end of the form.
+  /// Height of the suggestions box.
+  ///
+  /// The same height is kept free under the focused field, so the field can
+  /// scroll to the top even at the end of a form.
   static const double _suggestionsHeight = 260;
 
   @override
@@ -60,18 +64,19 @@ class _MoboProductSearchFieldState extends State<MoboProductSearchField> {
     super.dispose();
   }
 
-  // The suggestions used to flip above the field once the keyboard was up,
-  // and the overlay then ran over the app bar. Instead the field scrolls to
-  // the top of the screen so the box always opens below it.
+  /// Scrolls the field to the top of the screen when it gains focus.
+  ///
+  /// Otherwise the suggestions flip above the field once the keyboard is up,
+  /// and cover the app bar.
   void _onFocusChanged() {
     if (_hasFocus == _focusNode.hasFocus) return;
     setState(() => _hasFocus = _focusNode.hasFocus);
     if (!_hasFocus) return;
-    // Wait for the keyboard to finish opening so the viewport has its final
-    // size before scrolling.
+    // Wait for the keyboard to open, so the viewport has its final size.
     Future.delayed(const Duration(milliseconds: 350), () {
       final ctx = _fieldKey.currentContext;
-      if (!mounted || !_focusNode.hasFocus || ctx == null) return;
+      if (!mounted || !_focusNode.hasFocus) return;
+      if (ctx == null || !ctx.mounted) return;
       Scrollable.ensureVisible(
         ctx,
         alignment: 0.0,
@@ -111,13 +116,26 @@ class _MoboProductSearchFieldState extends State<MoboProductSearchField> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
+        Text.rich(
           key: _fieldKey,
-          widget.label,
-          style: TextStyle(
-            color: isDark ? Colors.white : AppTheme.textPrimary,
-            fontSize: 16,
-            fontWeight: FontWeight.normal,
+          TextSpan(
+            text: widget.label,
+            style: TextStyle(
+              color: isDark ? Colors.white : AppTheme.textPrimary,
+              fontSize: 16,
+              fontWeight: FontWeight.normal,
+            ),
+            children: widget.isRequired
+                ? const [
+                    TextSpan(
+                      text: ' *',
+                      style: TextStyle(
+                        color: StatusColors.red,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ]
+                : null,
           ),
         ),
         const SizedBox(height: 8),
@@ -127,8 +145,6 @@ class _MoboProductSearchFieldState extends State<MoboProductSearchField> {
           debounceDuration: const Duration(milliseconds: 400),
           suggestionsCallback: _search,
           onSelected: _onSelected,
-          // Always below the field; it shrinks to the space left above the
-          // keyboard on short screens rather than covering the app bar.
           constraints: const BoxConstraints(maxHeight: _suggestionsHeight),
           builder: (context, controller, focusNode) {
             return TextField(
@@ -160,11 +176,11 @@ class _MoboProductSearchFieldState extends State<MoboProductSearchField> {
                 ),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
+                  borderSide: AppTheme.restingBorderSide(isDark),
                 ),
                 enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
+                  borderSide: AppTheme.restingBorderSide(isDark),
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
@@ -182,10 +198,8 @@ class _MoboProductSearchFieldState extends State<MoboProductSearchField> {
               child: child,
             );
           },
-          itemBuilder: (context, product) => _ProductSuggestionTile(
-            product: product,
-            isDark: isDark,
-          ),
+          itemBuilder: (context, product) =>
+              _ProductSuggestionTile(product: product, isDark: isDark),
           loadingBuilder: (context) => const Padding(
             padding: EdgeInsets.symmetric(vertical: 20),
             child: Center(
@@ -225,19 +239,24 @@ class _MoboProductSearchFieldState extends State<MoboProductSearchField> {
   }
 }
 
+/// One search result: picture, name, stock, internal reference and price.
 class _ProductSuggestionTile extends StatelessWidget {
   final Map<String, dynamic> product;
   final bool isDark;
 
   const _ProductSuggestionTile({required this.product, required this.isDark});
 
+  /// Decodes base64 image data, with or without a `data:` prefix.
+  ///
+  /// Returns null when there is no valid image.
   Uint8List? _decodeImage(String? imageData) {
     if (imageData == null || imageData.isEmpty || imageData == 'false') {
       return null;
     }
     try {
-      final base64String =
-          imageData.contains(',') ? imageData.split(',').last : imageData;
+      final base64String = imageData.contains(',')
+          ? imageData.split(',').last
+          : imageData;
       return base64Decode(base64String);
     } catch (_) {
       return null;

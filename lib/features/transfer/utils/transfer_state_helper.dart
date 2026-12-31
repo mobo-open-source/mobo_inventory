@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../core/services/access_rights_service.dart';
 import '../../../core/theme/app_theme.dart';
 
-/// Helper class for managing and formatting transfer states and their visual representations.
+/// Labels, colours and allowed actions for the states of a transfer.
 class TransferStateHelper {
   static String getStateLabel(String? state) {
     if (state == null) return 'Unknown';

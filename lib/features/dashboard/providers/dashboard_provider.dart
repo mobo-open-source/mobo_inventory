@@ -6,12 +6,11 @@ import '../models/negative_quant.dart';
 import '../models/today_activity.dart';
 import '../models/replenishment_need.dart';
 import '../../../core/exceptions/odoo_error_mapper.dart';
-import '../../../core/services/connectivity_service.dart';
 
 /// The dashboard's independently loaded parts.
 enum _Section { stats, opsToday, recent, negative, today, replenishment }
 
-/// Provider for managing the dashboard state and fetching analytics data.
+/// Loads the dashboard's sections and holds what they show.
 class DashboardProvider extends ChangeNotifier {
   final DashboardService _service;
 
@@ -31,12 +30,12 @@ class DashboardProvider extends ChangeNotifier {
   /// Sections with a load in flight.
   final Set<_Section> _loading = {};
 
-  /// Number of the latest load started per section. Every RPC runs in the
-  /// company scope of the moment it is sent, so a load that started before
-  /// the scope changed (right after sign-in, the company list settles a
-  /// moment after the dashboard's first load) answers for the old scope. A
-  /// forced reload therefore supersedes the load in flight instead of
-  /// waiting on it, and a superseded load's result is dropped.
+  /// Number of the latest load started per section.
+  ///
+  /// Every call runs in the company scope of the moment it is sent, so a load
+  /// that started before the scope changed answers for the old one. A forced
+  /// reload therefore supersedes the load in flight, and the result of a
+  /// superseded load is dropped.
   final Map<_Section, int> _latestLoad = {};
 
   DashboardStats get stats => _stats;
@@ -55,9 +54,11 @@ class DashboardProvider extends ChangeNotifier {
   List<ReplenishmentNeed> get replenishmentNeeds => _replenishmentNeeds;
   bool get isLoadingReplenishment => _loading.contains(_Section.replenishment);
 
-  /// Loads one [section]. A call while that section is loading is ignored
-  /// unless [force]d, in which case it starts over and the running load's
-  /// result is discarded (see [_latestLoad]).
+  /// Loads one [section].
+  ///
+  /// A call while that section is loading is ignored unless [force] is set, in
+  /// which case it starts over and the running load's result is dropped (see
+  /// [_latestLoad]).
   Future<void> _load<T>(
     _Section section, {
     required bool force,
@@ -87,7 +88,12 @@ class DashboardProvider extends ChangeNotifier {
     }
   }
 
-  /// Fetches high-level dashboard statistics (warehouses, locations, orders, etc.).
+  /// Leaves a section as it is when its load fails: emptying it would read as
+  /// "nothing to do". The overview's own load reports the connection problem.
+  static void _keepShown(Object _) {}
+
+  /// Fetches the overview counts. A failure ends up in [error], and the counts
+  /// already shown stay.
   Future<void> fetchStats({bool forceRefresh = false}) => _load(
     _Section.stats,
     force: forceRefresh,
@@ -98,15 +104,10 @@ class DashboardProvider extends ChangeNotifier {
       _error = null;
       _hasLoadedData = true;
     },
-    onError: (e) {
-      _error = OdooErrorMapper.toUserMessage(e);
-      if (e is NoInternetException || e is ServerUnreachableException) {
-        _stats = DashboardStats.empty();
-        _hasLoadedData = false;
-      }
-    },
+    onError: (e) => _error = OdooErrorMapper.toUserMessage(e),
   );
 
+  /// Counts the receipts and deliveries scheduled for today.
   Future<void> fetchTodayOperationsCounts({bool forceRefresh = false}) => _load(
     _Section.opsToday,
     force: forceRefresh,
@@ -118,12 +119,10 @@ class DashboardProvider extends ChangeNotifier {
       _incomingToday = results[0];
       _outgoingToday = results[1];
     },
-    onError: (_) {
-      _incomingToday = 0;
-      _outgoingToday = 0;
-    },
+    onError: _keepShown,
   );
 
+  /// Fetches the transfers changed last.
   Future<void> fetchRecentActivities({
     int limit = 10,
     bool forceRefresh = false,
@@ -132,9 +131,10 @@ class DashboardProvider extends ChangeNotifier {
     force: forceRefresh,
     fetch: () => _service.fetchRecentActivities(limit: limit),
     onData: (items) => _recent = items,
-    onError: (_) => _recent = const [],
+    onError: _keepShown,
   );
 
+  /// Fetches the most negative stock lines.
   Future<void> fetchNegativeQuants({
     int limit = 4,
     bool forceRefresh = false,
@@ -143,9 +143,10 @@ class DashboardProvider extends ChangeNotifier {
     force: forceRefresh,
     fetch: () => _service.fetchNegativeQuants(limit: limit),
     onData: (items) => _negativeQuants = items,
-    onError: (_) => _negativeQuants = const [],
+    onError: _keepShown,
   );
 
+  /// Fetches the user's activities due by today.
   Future<void> fetchTodayActivities({
     int limit = 4,
     bool forceRefresh = false,
@@ -154,9 +155,10 @@ class DashboardProvider extends ChangeNotifier {
     force: forceRefresh,
     fetch: () => _service.fetchTodayActivities(limit: limit),
     onData: (items) => _todayActivities = items,
-    onError: (_) => _todayActivities = const [],
+    onError: _keepShown,
   );
 
+  /// Fetches the reordering rules with the most to order.
   Future<void> fetchReplenishmentNeeds({
     int limit = 4,
     bool forceRefresh = false,
@@ -165,11 +167,10 @@ class DashboardProvider extends ChangeNotifier {
     force: forceRefresh,
     fetch: () => _service.fetchReplenishmentNeeds(limit: limit),
     onData: (items) => _replenishmentNeeds = items,
-    onError: (_) => _replenishmentNeeds = const [],
+    onError: _keepShown,
   );
 
-  /// Refreshes all dashboard data components, superseding any load still
-  /// running — e.g. one started before the company scope changed.
+  /// Reloads every section, superseding any load still running.
   Future<void> refreshAll() async {
     await Future.wait([
       fetchStats(forceRefresh: true),
@@ -186,8 +187,8 @@ class DashboardProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Clears the data of the outgoing account and drops loads still running.
   void resetState() {
-    // Loads still running were started for the outgoing account.
     for (final section in _Section.values) {
       _latestLoad[section] = (_latestLoad[section] ?? 0) + 1;
     }

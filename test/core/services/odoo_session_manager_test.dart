@@ -16,15 +16,21 @@ void main() {
     mockSecureStorage = MockSecureStorage();
     SecureStorageService.setInstanceForTesting(mockSecureStorage);
 
-    when(
-      () => mockSecureStorage.storePassword(any(), any()),
-    ).thenAnswer((_) async {});
+    final stored = <String, String>{};
+    when(() => mockSecureStorage.storePassword(any(), any())).thenAnswer((
+      call,
+    ) async {
+      stored[call.positionalArguments[0] as String] =
+          call.positionalArguments[1] as String;
+    });
     when(
       () => mockSecureStorage.getPassword(any()),
-    ).thenAnswer((_) async => 'secret');
-    when(
-      () => mockSecureStorage.deletePassword(any()),
-    ).thenAnswer((_) async {});
+    ).thenAnswer((call) async => stored[call.positionalArguments.single]);
+    when(() => mockSecureStorage.deletePassword(any())).thenAnswer((
+      call,
+    ) async {
+      stored.remove(call.positionalArguments.single);
+    });
 
     OdooSessionManager.resetForTesting();
   });

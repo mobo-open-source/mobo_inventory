@@ -5,7 +5,10 @@ void main() {
   group('ResetPasswordService validators', () {
     test('isValidEmail returns true for valid emails', () {
       expect(ResetPasswordService.isValidEmail('user@example.com'), isTrue);
-      expect(ResetPasswordService.isValidEmail('first.last+tag@sub.domain.co'), isTrue);
+      expect(
+        ResetPasswordService.isValidEmail('first.last+tag@sub.domain.co'),
+        isTrue,
+      );
     });
 
     test('isValidEmail returns false for invalid emails', () {

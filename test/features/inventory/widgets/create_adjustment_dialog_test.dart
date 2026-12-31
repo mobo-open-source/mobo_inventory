@@ -13,7 +13,6 @@ const _locations = <Map<String, dynamic>>[
 ];
 
 const _applyKey = ValueKey('adjustmentApplyButton');
-const _cancelKey = ValueKey('adjustmentCancelButton');
 
 /// Opens the dialog on a [size] screen, optionally with the keyboard up.
 Future<ValueNotifier<CreateAdjustmentResult?>> _open(
@@ -69,7 +68,7 @@ Rect _dialogRect(WidgetTester tester) => tester.getRect(
 
 void _expectFooterInsideDialog(WidgetTester tester) {
   final dialog = _dialogRect(tester);
-  for (final key in [_cancelKey, _applyKey]) {
+  for (final key in [_applyKey]) {
     final button = tester.getRect(find.byKey(key));
     expect(button.height, 48, reason: '$key height');
     expect(
@@ -82,7 +81,7 @@ void _expectFooterInsideDialog(WidgetTester tester) {
 }
 
 void _expectSingleLineLabels(WidgetTester tester) {
-  for (final label in ['Cancel', 'Create & Apply']) {
+  for (final label in ['Create & Apply']) {
     final paragraph = tester.renderObject<RenderParagraph>(find.text(label));
     expect(paragraph.didExceedMaxLines, isFalse, reason: label);
     // One 16px line, not two.
@@ -168,10 +167,13 @@ void main() {
     expect(result.value, isNull);
   });
 
-  testWidgets('Cancel closes without a result', (tester) async {
+  testWidgets('has no Cancel button; the × closes without a result', (
+    tester,
+  ) async {
     final result = await _open(tester, const Size(360, 640));
+    expect(find.text('Cancel'), findsNothing);
 
-    await tester.tap(find.byKey(_cancelKey));
+    await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
 
     expect(find.byType(CreateAdjustmentDialog), findsNothing);

@@ -5,7 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:hugeicons/hugeicons.dart';
 
-/// A specialized avatar widget that handles Odoo user profile images, including base64 decoding and fallbacks.
+/// Shows an image from Odoo, or a placeholder icon when there is none.
+///
+/// Takes the picture as raw [imageBytes] or as the [imageBase64] text Odoo
+/// returns; [imageBytes] wins when both are set. SVG images, which Odoo uses
+/// for generated avatars, are drawn as well. Empty data, `'false'` or text that
+/// is not base64 shows [fallbackIcon], a user icon by default. Set
+/// [borderRadius] to half of [size] for a round avatar.
 class OdooAvatar extends StatelessWidget {
   final String? imageBase64;
   final Uint8List? imageBytes;
@@ -76,6 +82,7 @@ class OdooAvatar extends StatelessWidget {
     return content;
   }
 
+  /// Draws [bytes] as an SVG or a bitmap, judging by their first 100 bytes.
   Widget _buildImageFromBytes(
     Uint8List bytes,
     Color placeholderColor,
@@ -91,7 +98,9 @@ class OdooAvatar extends StatelessWidget {
         if (head.contains('<svg')) {
           isSvg = true;
         }
-      } catch (_) {}
+      } catch (_) {
+        // Not readable as text, so it is drawn as a bitmap.
+      }
     }
 
     if (isSvg) {

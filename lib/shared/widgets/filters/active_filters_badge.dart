@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_theme.dart';
 
-/// "N Active" pill on the filter bar above a list/kanban view: solid black
-/// with white text, matching the group-by pill that often sits beside it.
+/// Pill above a list that shows how many filters are on.
+///
+/// With a [count] of 0 it reads "No filters applied", or shows nothing when
+/// [hasGroupBy] is true. The pill is black with white text, inverted in dark
+/// mode so it stands out from the dark background.
 class ActiveFiltersBadge extends StatelessWidget {
   final int count;
   final ThemeData theme;
@@ -15,6 +18,9 @@ class ActiveFiltersBadge extends StatelessWidget {
     required this.theme,
     this.hasGroupBy = false,
   });
+
+  /// Height of the pill, the same as the pagination count pill.
+  static const double height = 36;
 
   @override
   Widget build(BuildContext context) {
@@ -39,29 +45,35 @@ class ActiveFiltersBadge extends StatelessWidget {
       );
     }
 
+    final foreground = isDark ? Colors.black : Colors.white;
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      height: height,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: Colors.black,
+        color: isDark ? Colors.white : Colors.black,
         borderRadius: BorderRadius.circular(AppRadius.pill),
-        // Keeps the black pill visible against the dark scaffold.
-        border: isDark ? Border.all(color: Colors.grey[700]!) : null,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
             '$count',
-            style: const TextStyle(
-              fontSize: 12,
+            style: TextStyle(
+              fontSize: 13,
               fontWeight: FontWeight.bold,
-              color: Colors.white,
+              color: foreground,
             ),
           ),
           const SizedBox(width: 5),
-          const Text(
+          Text(
             'Active',
-            style: TextStyle(fontSize: 12, color: Colors.white),
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: foreground,
+            ),
           ),
         ],
       ),

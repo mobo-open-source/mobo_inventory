@@ -47,16 +47,18 @@ import '../theme/app_theme.dart';
 import 'app_routes.dart';
 import '../services/access_rights_service.dart';
 
+/// The app's routes and its one [GoRouter].
 class AppRouter {
   AppRouter._();
 
+  /// Key of the root navigator, for navigating without a screen's context.
   static final GlobalKey<NavigatorState> rootNavigatorKey =
       GlobalKey<NavigatorState>(debugLabel: 'root_navigator');
 
-  // Uses CupertinoPage rather than a custom SlideTransition so every screen
-  // built through this helper keeps the native iOS edge-swipe-to-pop gesture
-  // (CustomTransitionPage bypasses CupertinoPageTransitionsBuilder entirely,
-  // which is what implements that gesture).
+  /// Wraps [child] in a sliding page.
+  ///
+  /// It must stay a [CupertinoPage]. A `CustomTransitionPage` loses the iOS
+  /// swipe from the edge to go back.
   static CupertinoPage<T> _buildPageWithSlideTransition<T>({
     required Widget child,
     required GoRouterState state,
@@ -64,9 +66,8 @@ class AppRouter {
     return CupertinoPage<T>(key: state.pageKey, child: child);
   }
 
-  /// Sends navigation aimed at a tab the user's Odoo rights hide (e.g. a
-  /// dashboard link or a recently opened item) to the Dashboard, before the
-  /// hidden tab's screen builds and starts loading data it can't read.
+  /// Redirects to the Dashboard when the user's Odoo rights hide the tab of
+  /// [branch], before its screen loads data it cannot read.
   static String? _hiddenTabRedirect(int branch) =>
       AccessRightsService.instance.isBranchVisible(branch)
       ? null
@@ -176,12 +177,15 @@ class AppRouter {
           String database = '';
           bool isAddingAccount = false;
           String? prefilledUsername;
+          bool serverPicksDatabase = false;
           final extra = state.extra;
           if (extra is Map<String, dynamic>) {
             url = extra['url'] as String? ?? '';
             database = extra['database'] as String? ?? '';
             isAddingAccount = extra['isAddingAccount'] as bool? ?? false;
             prefilledUsername = extra['prefilledUsername'] as String?;
+            serverPicksDatabase =
+                extra['serverPicksDatabase'] as bool? ?? false;
           }
           return NoTransitionPage(
             key: state.pageKey,
@@ -190,6 +194,7 @@ class AppRouter {
               database: database,
               isAddingAccount: isAddingAccount,
               prefilledUsername: prefilledUsername,
+              serverPicksDatabase: serverPicksDatabase,
             ),
           );
         },
@@ -603,6 +608,8 @@ class AppRouter {
     ],
   );
 
+  /// Returns the router. It is the same instance on every call, so rebuilding
+  /// the app keeps the current screen.
   static GoRouter build() {
     return _router;
   }

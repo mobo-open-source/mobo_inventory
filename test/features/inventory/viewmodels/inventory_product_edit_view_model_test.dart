@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:mobo_inv_app/features/inventory/viewmodels/inventory_product_edit_view_model.dart';
 
 import '../helpers/fake_odoo.dart';
@@ -88,7 +89,7 @@ void main() {
   });
 
   group('save (edit mode)', () {
-    test('writes only what changed, to the record that owns it', () async {
+    test('writes only what changed, in one call', () async {
       final odoo = FakeOdoo();
       final vm = InventoryProductEditViewModel(callKw: odoo.call);
       await vm.load(74);
@@ -101,16 +102,11 @@ void main() {
       expect(await vm.save(), isTrue);
 
       final writes = odoo.calls.where((c) => c['method'] == 'write').toList();
-      expect(writes, hasLength(2));
-      expect(writes[0]['model'], 'product.product');
-      expect(writes[0]['args'], [
+      expect(writes, hasLength(1));
+      expect(writes.single['model'], 'product.product');
+      expect(writes.single['args'], [
         [74],
-        {'barcode': '999'},
-      ]);
-      expect(writes[1]['model'], 'product.template');
-      expect(writes[1]['args'], [
-        [56],
-        {'name': 'Screw M4'},
+        {'barcode': '999', 'name': 'Screw M4'},
       ]);
       expect(vm.hasUnsavedChanges, isFalse);
     });
@@ -128,9 +124,69 @@ void main() {
       final writes = odoo.calls.where((c) => c['method'] == 'write').toList();
       expect(writes, hasLength(1));
       expect(writes.single['args'], [
-        [56],
+        [74],
         {'list_price': 1.5},
       ]);
+    });
+
+    test('a read-only currency is no unsaved change', () async {
+      final vm = InventoryProductEditViewModel(callKw: FakeOdoo().call);
+      await vm.load(74);
+
+      vm.setCurrency(2);
+
+      expect(vm.canEditCurrency, isFalse);
+      expect(vm.hasUnsavedChanges, isFalse);
+    });
+
+    test('archives the variant with its own action, after the write', () async {
+      final odoo = FakeOdoo();
+      final vm = InventoryProductEditViewModel(callKw: odoo.call);
+      await vm.load(74);
+      odoo.calls.clear();
+
+      vm.setName('Screw M4');
+      vm.setIsActive(false);
+      expect(await vm.save(), isTrue);
+
+      expect(
+        [for (final c in odoo.calls) '${c['model']}.${c['method']}'],
+        ['product.product.write', 'product.product.action_archive'],
+      );
+      expect(odoo.calls.first['args'], [
+        [74],
+        {'name': 'Screw M4'},
+      ]);
+      expect(vm.hasUnsavedChanges, isFalse);
+    });
+
+    test('a refused archiving shows Odoo\'s reason and keeps the rest '
+        'saved', () async {
+      final odoo = FakeOdoo();
+      final vm = InventoryProductEditViewModel(
+        callKw: (payload) async {
+          if (payload['method'] == 'action_archive') {
+            throw OdooException({
+              'data': {
+                'name': 'odoo.exceptions.UserError',
+                'message': 'Close the point of sale first.',
+                'arguments': ['Close the point of sale first.'],
+              },
+            });
+          }
+          return odoo.call(payload);
+        },
+      );
+      await vm.load(74);
+
+      vm.setName('Screw M4');
+      vm.setIsActive(false);
+      expect(await vm.save(), isFalse);
+      expect(vm.error, 'Close the point of sale first.');
+      expect(vm.hasUnsavedChanges, isTrue);
+
+      vm.setIsActive(true);
+      expect(vm.hasUnsavedChanges, isFalse, reason: 'the name was saved');
     });
 
     test('removing the image clears it in Odoo', () async {

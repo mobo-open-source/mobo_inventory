@@ -3,12 +3,12 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../design/mobo_tokens.dart';
 
-/// The chrome every Mobo select and text field sits in, so they cannot drift
-/// apart from each other.
+/// The frame shared by the Mobo text field and dropdown.
 ///
-/// Takes [isFocused] as a plain flag rather than requiring a `FocusNode`:
-/// the dropdowns own their open/closed state and drive the focus border from
-/// it directly, with no focus node involved.
+/// Draws the label, the filled box, the focus and error borders and the error
+/// message around [child]. [isFocused] is a plain flag rather than a
+/// `FocusNode`, because a dropdown shows the focus border while its panel is
+/// open. [onTap] is ignored while the field is not [enabled].
 class MoboFieldShell extends StatelessWidget {
   const MoboFieldShell({
     super.key,
@@ -19,10 +19,9 @@ class MoboFieldShell extends StatelessWidget {
     this.errorText,
     this.enabled = true,
     this.onTap,
-    this.idleBorderColor,
   });
 
-  /// The field's own content — a value row, a chip row, a `TextField`.
+  /// The field's own content, such as a value row or a `TextField`.
   final Widget child;
 
   final String? label;
@@ -37,11 +36,6 @@ class MoboFieldShell extends StatelessWidget {
   final bool enabled;
   final VoidCallback? onTap;
 
-  /// Border drawn while the field is neither focused nor invalid. Null keeps
-  /// it transparent, as a text field's is; the multi-select passes a grey
-  /// hairline (§7).
-  final Color? idleBorderColor;
-
   @override
   Widget build(BuildContext context) {
     final colors = context.mobo;
@@ -49,7 +43,12 @@ class MoboFieldShell extends StatelessWidget {
 
     final field = Container(
       constraints: const BoxConstraints(minHeight: MoboSpacing.fieldMinHeight),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      alignment: Alignment.centerLeft,
+      // A border pads its child by its own width, so the wider focus border
+      // takes its extra pixel from the padding and the field keeps its size.
+      padding: isFocused
+          ? const EdgeInsets.symmetric(horizontal: 15, vertical: 7)
+          : const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
         color: colors.inputFill,
         borderRadius: BorderRadius.circular(MoboRadius.field),
@@ -58,9 +57,7 @@ class MoboFieldShell extends StatelessWidget {
               ? colors.error
               : isFocused
               ? colors.primary
-              : idleBorderColor ?? Colors.transparent,
-          // §6 focus ring is primary at width 2; at rest (and in error) the
-          // border stays a hairline.
+              : AppTheme.restingBorderColor(colors.isDark),
           width: isFocused ? 2 : 1,
         ),
       ),
@@ -83,8 +80,8 @@ class MoboFieldShell extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                // A separate Text rather than a rich span, so the label is
-                // still findable by its own words.
+                // A separate Text, so tests can still find the label by its own
+                // words.
                 if (isRequired)
                   Text(
                     ' *',
@@ -119,12 +116,10 @@ class MoboFieldShell extends StatelessWidget {
   }
 }
 
-/// The search box used inside an overlay panel and the filter sheet.
+/// Search box at the top of a dropdown's overlay panel.
 ///
-/// Shares the field shell's fill — [MoboColors.inputFill], a transparent
-/// border that becomes the brand colour on focus — at the §7 popup search
-/// radius (10 closed, 8 focused), and draws no Material border of its own on
-/// any state, so the container's border is the only one on screen.
+/// Its container draws the only border: transparent at rest, and the brand
+/// colour with a slightly tighter corner while focused.
 class MoboPanelSearchBox extends StatefulWidget {
   const MoboPanelSearchBox({
     super.key,
@@ -143,6 +138,7 @@ class MoboPanelSearchBox extends StatefulWidget {
   State<MoboPanelSearchBox> createState() => _MoboPanelSearchBoxState();
 }
 
+/// Rebuilds on focus changes to draw the focus border.
 class _MoboPanelSearchBoxState extends State<MoboPanelSearchBox> {
   late final FocusNode _focusNode = FocusNode()..addListener(_onFocusChanged);
 
@@ -187,8 +183,8 @@ class _MoboPanelSearchBoxState extends State<MoboPanelSearchBox> {
             horizontal: 12,
             vertical: 12,
           ),
-          // All three, so no state falls back to the theme's outline and
-          // draws a second border inside the container's own.
+          // Without all three, the theme's outline shows inside the container's
+          // own border.
           border: InputBorder.none,
           enabledBorder: InputBorder.none,
           focusedBorder: InputBorder.none,

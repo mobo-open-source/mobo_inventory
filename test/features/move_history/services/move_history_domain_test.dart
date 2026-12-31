@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobo_inv_app/features/move_history/providers/move_history_provider.dart';
 import 'package:mobo_inv_app/features/move_history/services/move_history_service.dart';
 
 void main() {
@@ -29,5 +30,10 @@ void main() {
         ['done', 'draft', 'cancel'],
       ],
     ]);
+  });
+
+  test('Location groups by the source location only, as Odoo\'s does', () {
+    expect(MoveHistoryService.groupFieldsFor('location'), ['location_id']);
+    expect(MoveHistoryProvider().groupByOptions['location'], 'Location');
   });
 }

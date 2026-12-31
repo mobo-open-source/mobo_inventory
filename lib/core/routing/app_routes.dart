@@ -1,4 +1,4 @@
-/// Static class containing all route names used in the application.
+/// Names of the app's routes. Each one is also the route's path.
 class AppRoutes {
   AppRoutes._();
 

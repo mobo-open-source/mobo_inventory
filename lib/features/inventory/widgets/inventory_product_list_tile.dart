@@ -4,7 +4,7 @@ import 'package:hugeicons/hugeicons.dart';
 
 import '../../../core/theme/app_theme.dart';
 
-/// A list tile representing a single product in the inventory product list.
+/// A product in the list view: image, name, cost, value and quantities.
 class InventoryProductListTile extends StatelessWidget {
   final String id;
   final String name;
@@ -75,7 +75,7 @@ class InventoryProductListTile extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w600,
-                          color: isDark ? Colors.white : theme.primaryColor,
+                          color: theme.primaryColor,
                           letterSpacing: -0.1,
                         ),
                         maxLines: 2,
@@ -138,7 +138,6 @@ class InventoryProductListTile extends StatelessWidget {
                     ],
                   ),
                 ),
-                // No actions left for this user: no menu trigger either.
                 if (_hasActions) ...[
                   const SizedBox(width: 8),
                   SizedBox(
@@ -202,8 +201,8 @@ class InventoryProductListTile extends StatelessWidget {
         boxShadow: [
           BoxShadow(
             color: isDark
-                ? Colors.black.withOpacity(0.2)
-                : Colors.black.withOpacity(0.1),
+                ? Colors.black.withValues(alpha: 0.2)
+                : Colors.black.withValues(alpha: 0.1),
             blurRadius: 6,
             offset: const Offset(0, 1),
           ),
@@ -223,6 +222,9 @@ class InventoryProductListTile extends StatelessWidget {
     );
   }
 
+  /// Whether [bytes] start like a PNG, JPEG, GIF or WebP image.
+  ///
+  /// Anything else, such as an SVG, can't be drawn by [Image.memory].
   bool _isRenderableRaster(Uint8List? bytes) {
     if (bytes == null || bytes.length < 4) return false;
 
@@ -267,32 +269,16 @@ class InventoryProductListTile extends StatelessWidget {
     );
   }
 
-  String _getDisplaySku() {
-    if (defaultCode != null &&
-        defaultCode!.trim().isNotEmpty &&
-        defaultCode!.toLowerCase() != 'false' &&
-        defaultCode!.toLowerCase() != 'null') {
-      return defaultCode!;
-    }
-    return '—';
-  }
-
+  /// Whether there is stock to locate.
   bool get _canLocate => qtyOnHand != 0 && onLocate != null;
 
-  /// Whether the row has any action to offer ("Edit" is withheld from users
-  /// who may not count stock).
+  /// Whether the row has any action to offer.
   bool get _hasActions => _canLocate || onEdit != null;
 
+  /// The menu of Locate and Edit, or a lone Edit button.
   Widget buildTrailingActions(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final leftBgColor = (isDark
-        ? colorScheme.primary.withOpacity(0.22)
-        : colorScheme.primary.withOpacity(0.16));
     final showLocate = qtyOnHand != 0;
 
-    // "Edit" is the only action (a product with nothing on hand has no
-    // "Locate"): a button of its own, not a menu with a single entry.
     if (!_canLocate && onEdit != null) {
       return IconButton(
         tooltip: 'Edit',
@@ -302,7 +288,7 @@ class InventoryProductListTile extends StatelessWidget {
         icon: Icon(
           HugeIcons.strokeRoundedPencilEdit02,
           size: 20,
-          color: isDark ? Colors.white : Colors.black,
+          color: isDark ? Colors.grey[400] : Colors.grey[600],
         ),
       );
     }

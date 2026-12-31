@@ -1,16 +1,20 @@
 import 'package:flutter/material.dart';
 
-/// Panel placement for the Mobo select fields.
+/// Opens a dropdown panel anchored to a select field.
 ///
-/// This is what keeps a dropdown usable on a long scrolling form: the panel
-/// follows the field as the page scrolls, flips above it when there is no
-/// room below, and scrolls internally rather than overflowing the screen.
+/// Mix it into the field's [State], wrap the field in a
+/// [CompositedTransformTarget] with [layerLink], and call [disposePanel] from
+/// [dispose]. The panel follows the field as the page scrolls, opens above it
+/// when there is no room below, and has a height limit so that its list scrolls
+/// instead of running off the screen.
 mixin MoboOverlayPanelMixin<T extends StatefulWidget> on State<T> {
   /// Gap between the field and its panel, on whichever side it opens.
   static const double _gap = 6;
 
-  /// The panel's own chrome — title, search, buttons — is this tall. Capping
-  /// below it would overflow that chrome instead of scrolling the list.
+  /// Lowest height limit handed to a panel.
+  ///
+  /// Its title, search box and buttons need this much; a smaller limit would
+  /// overflow them instead of scrolling the list.
   static const double _minPanelHeight = 180;
 
   static const double _maxPanelHeight = 320;
@@ -20,21 +24,16 @@ mixin MoboOverlayPanelMixin<T extends StatefulWidget> on State<T> {
 
   bool get isPanelOpen => _entry != null;
 
-  /// Closes the panel once something is pushed over this field's route.
+  /// Closes the panel once another route is pushed over this field.
   ///
-  /// The panel is an [OverlayEntry] of its own, inserted on top of every
-  /// entry the Navigator holds. A route pushed afterwards — a dialog, a sheet,
-  /// another page — goes in directly above the *route* entries, which leaves
-  /// it underneath the panel: an open dropdown would sit over the "Unsaved
-  /// Changes" dialog. Reading [ModalRoute.of] here subscribes this field to
-  /// the route's status, so pushing over it brings us back to close the panel.
+  /// The panel is an [OverlayEntry] above every route, so a dialog or page
+  /// pushed later would appear underneath it. Reading [ModalRoute.of] here
+  /// subscribes this field to its route's status.
   ///
-  /// The close itself has to wait for the frame to finish, same as
-  /// [refreshPanel]: this fires mid-build, while the Navigator is still
-  /// assembling the very frame that pushed the new route, and splicing the
-  /// entry out of the Overlay in the middle of that corrupts it — surfacing
-  /// downstream as duplicate `OverlayEntry` global keys and widgets built in
-  /// the wrong build scope.
+  /// The close must wait for the end of the frame. This runs while the
+  /// Navigator is building the pushed route, and removing the entry then
+  /// corrupts the Overlay: duplicate `OverlayEntry` keys and widgets built in
+  /// the wrong scope.
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -44,22 +43,16 @@ mixin MoboOverlayPanelMixin<T extends StatefulWidget> on State<T> {
     }
   }
 
-  /// Opens the panel anchored to this field.
+  /// Opens the panel anchored to this field, unless it is already open.
   ///
-  /// [builder] is handed the height the panel must fit inside; it is the
-  /// caller's job to make its list scroll within that.
+  /// [builder] receives the height the panel must fit inside and has to make
+  /// its list scroll within that. [searchable] leaves the keyboard open.
   ///
-  /// [onBarrierTap] runs instead of [closePanel] when the user dismisses the
-  /// panel by tapping outside it. Defaulting straight to [closePanel] is
-  /// wrong for a searchable field: its search box is a live [TextField], and
-  /// closing the panel without also unfocusing that field leaves it focused
-  /// with nothing open — a state indistinguishable from any other focused,
-  /// closed field. Tapping it again then does nothing, because focus never
-  /// changes, and [openPanel] is only ever called from a focus listener.
-  /// Typing does even less: the query reaches the caller, but there is no
-  /// panel left for [refreshPanel] to update, so the results are invisible.
-  /// A caller with a live search field should pass a callback that unfocuses
-  /// it before calling [closePanel].
+  /// [onBarrierTap] runs instead of [closePanel] when the user taps outside the
+  /// panel. A field with a live search box must pass a callback that unfocuses
+  /// it before calling [closePanel]. If the box keeps its focus, tapping it
+  /// again changes no focus, so the panel never reopens and typed text has no
+  /// visible effect.
   void openPanel({
     required Widget Function(BuildContext context, double maxHeight) builder,
     bool searchable = false,
@@ -68,7 +61,7 @@ mixin MoboOverlayPanelMixin<T extends StatefulWidget> on State<T> {
     if (_entry != null) return;
     final dismiss = onBarrierTap ?? closePanel;
 
-    // An open keyboard would push a panel that cannot use it off screen.
+    // An open keyboard takes room from a panel that does not use it.
     if (!searchable) FocusScope.of(context).unfocus();
 
     final box = context.findRenderObject() as RenderBox?;
@@ -95,7 +88,6 @@ mixin MoboOverlayPanelMixin<T extends StatefulWidget> on State<T> {
     _entry = OverlayEntry(
       builder: (overlayContext) => Stack(
         children: [
-          // Tapping anywhere off the panel dismisses it.
           Positioned.fill(
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
@@ -125,6 +117,7 @@ mixin MoboOverlayPanelMixin<T extends StatefulWidget> on State<T> {
     if (mounted) setState(() {});
   }
 
+  /// Closes the panel and rebuilds the field.
   void closePanel() {
     if (_entry == null) return;
     _entry!.remove();
@@ -132,11 +125,10 @@ mixin MoboOverlayPanelMixin<T extends StatefulWidget> on State<T> {
     if (mounted) setState(() {});
   }
 
-  /// Rebuilds the open panel.
+  /// Rebuilds the open panel after the current frame.
   ///
-  /// Deferred to after the frame because the entry is a sibling of this
-  /// widget rather than a descendant: marking it dirty while this widget is
-  /// building throws.
+  /// The panel is not a descendant of this widget, so marking it dirty while
+  /// this widget is building throws.
   void refreshPanel() {
     if (_entry == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -144,8 +136,9 @@ mixin MoboOverlayPanelMixin<T extends StatefulWidget> on State<T> {
     });
   }
 
-  /// Removes the entry without touching state. Call from [dispose] — going
-  /// through [closePanel] there would `setState` on a defunct widget.
+  /// Removes the panel without rebuilding the field.
+  ///
+  /// Call it from [dispose], where the `setState` in [closePanel] would throw.
   void disposePanel() {
     _entry?.remove();
     _entry = null;

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_theme.dart';
 
-/// A tile widget displaying stock quantity information for a specific location.
+/// A row of the stock table: a location and its on-hand and reserved quantity.
 class LocationTile extends StatelessWidget {
   final bool isDark;
   final String locationName;
@@ -29,8 +29,6 @@ class LocationTile extends StatelessWidget {
       decoration: AppTheme.cardDecoration(isDark),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final isWide = constraints.maxWidth >= 520;
-
           return Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -69,6 +67,7 @@ class LocationTile extends StatelessWidget {
   String _formatQty(double v) => v.toStringAsFixed(2);
 }
 
+/// A single-line text cell.
 class _CellText extends StatelessWidget {
   final String text;
   final bool isDark;
@@ -91,6 +90,7 @@ class _CellText extends StatelessWidget {
   }
 }
 
+/// A bold quantity in the given colour.
 class _QtyText extends StatelessWidget {
   final String text;
   final Color color;

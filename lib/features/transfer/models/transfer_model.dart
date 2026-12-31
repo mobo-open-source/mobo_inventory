@@ -108,6 +108,9 @@ class TransferLine {
   final int? productId;
   final String? productName;
   final double quantity;
+
+  /// The unit of measure as Odoo returned it: an `[id, name]` pair turned into
+  /// a string.
   final String? productUom;
   final double unitPrice;
 

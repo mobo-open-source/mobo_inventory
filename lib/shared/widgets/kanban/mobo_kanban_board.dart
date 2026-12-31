@@ -3,18 +3,13 @@ import 'package:shimmer/shimmer.dart';
 
 import '../../../core/theme/app_theme.dart';
 
-/// Odoo's grouped kanban view: one column per group, side by side and
-/// scrolled horizontally — Draft | Waiting | Ready | Done when grouped by
-/// Status.
+/// Grouped kanban view, as in Odoo: one column per group, side by side and
+/// scrolled horizontally.
 ///
-/// [groups] maps each group's label to its record count from the server, in
-/// the order to show them. A column's header shows that count (not just the
-/// cards loaded so far), its cards scroll on their own, and it loads its
-/// records ([onLoadGroup]) the first time it is built. While it shows fewer
-/// cards than its count it offers "Load more" ([onLoadMore]), as Odoo's
-/// columns do.
-///
-/// Pulling down at the top of any column calls [onRefresh].
+/// A column's header shows its record count on the server, not just the cards
+/// loaded so far. Each column scrolls on its own, loads its records the first
+/// time it is built, and offers "Load more" while it shows fewer cards than its
+/// count. Pulling down at the top of any column calls [onRefresh].
 class MoboKanbanBoard<T> extends StatelessWidget {
   const MoboKanbanBoard({
     super.key,
@@ -27,13 +22,19 @@ class MoboKanbanBoard<T> extends StatelessWidget {
     this.bottomPadding = 16,
   });
 
-  /// Group label → record count.
+  /// Group label → record count, in the order to show the columns.
   final Map<String, int> groups;
 
   /// Group label → the records loaded for it; absent until loaded.
   final Map<String, List<T>> loadedGroups;
 
+  /// Loads a group's first records, which must then arrive in [loadedGroups].
+  ///
+  /// The column shows Retry when the call ends without them, so this should
+  /// handle its own errors rather than throw.
   final Future<void> Function(String groupKey) onLoadGroup;
+
+  /// Appends a group's next records; null leaves out "Load more".
   final Future<void> Function(String groupKey)? onLoadMore;
   final Widget Function(BuildContext context, T item) itemBuilder;
   final Future<void> Function()? onRefresh;
@@ -41,7 +42,7 @@ class MoboKanbanBoard<T> extends StatelessWidget {
   /// Room under each column's last card (e.g. to clear a FAB).
   final double bottomPadding;
 
-  /// §11 column width.
+  /// Width of each column.
   static const double columnWidth = 304;
 
   @override
@@ -75,13 +76,15 @@ class MoboKanbanBoard<T> extends StatelessWidget {
     return RefreshIndicator(
       onRefresh: onRefresh!,
       color: Theme.of(context).primaryColor,
-      // The columns' own vertical lists; the board itself scrolls sideways.
+      // Only the columns' vertical lists count; the board itself scrolls
+      // sideways.
       notificationPredicate: (n) => n.metrics.axis == Axis.vertical,
       child: board,
     );
   }
 }
 
+/// One column of the board: its header, cards, and loading and retry states.
 class _KanbanColumn<T> extends StatefulWidget {
   const _KanbanColumn({
     super.key,
@@ -106,16 +109,20 @@ class _KanbanColumn<T> extends StatefulWidget {
   State<_KanbanColumn<T>> createState() => _KanbanColumnState<T>();
 }
 
+/// Loads the column's records on first build, and again after they are cleared.
 class _KanbanColumnState<T> extends State<_KanbanColumn<T>> {
   bool _loading = false;
   bool _loadingMore = false;
 
-  /// Set once this column has asked for its records, so a load that fails
-  /// (and leaves them absent) isn't retried on every rebuild. Cleared when
-  /// the records go away again, e.g. after the filters changed.
+  /// Set once this column has asked for its records, so a failed load is not
+  /// retried on every rebuild.
+  ///
+  /// Cleared when the records arrive or go away again, for example after the
+  /// filters change.
   bool _requested = false;
 
-  /// A load finished without records arriving: the column offers Retry.
+  /// True when a load finished without records arriving; the column offers
+  /// Retry.
   bool _failed = false;
 
   @override
@@ -193,9 +200,9 @@ class _KanbanColumnState<T> extends State<_KanbanColumn<T>> {
     );
   }
 
-  /// §11 header: the group's name and its record count in brackets, e.g.
-  /// "Clothes (77)", in a black pill. A long name is ellipsized; the count
-  /// never is.
+  /// The group's name and record count in a black pill, such as "Clothes (77)".
+  ///
+  /// A long name is ellipsized; the count never is.
   Widget _buildHeader() {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
@@ -254,8 +261,8 @@ class _KanbanColumnState<T> extends State<_KanbanColumn<T>> {
 
     final hasMore = widget.onLoadMore != null && items.length < widget.count;
     return ListView.builder(
-      // Each column scrolls on its own; it must not take over the screen's
-      // primary scroll controller, which would tie all columns together.
+      // Sharing the screen's primary scroll controller would tie all the
+      // columns together.
       primary: false,
       physics: const AlwaysScrollableScrollPhysics(),
       padding: padding,
@@ -299,7 +306,7 @@ class _KanbanColumnState<T> extends State<_KanbanColumn<T>> {
   }
 }
 
-/// §15 card skeletons while a column loads its first records.
+/// Placeholder cards shown while a column loads its first records.
 class _ColumnShimmer extends StatelessWidget {
   const _ColumnShimmer({required this.padding});
 
@@ -309,8 +316,8 @@ class _ColumnShimmer extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Shimmer.fromColors(
-      baseColor: isDark ? Colors.grey[800]! : Colors.grey[200]!,
-      highlightColor: isDark ? Colors.grey[700]! : Colors.grey[50]!,
+      baseColor: AppTheme.shimmerBase(isDark),
+      highlightColor: AppTheme.shimmerHighlight(isDark),
       child: ListView(
         primary: false,
         physics: const NeverScrollableScrollPhysics(),

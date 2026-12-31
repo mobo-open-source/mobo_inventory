@@ -17,14 +17,19 @@ import '../../../shared/widgets/filters/premium_filter_bottom_sheet.dart';
 import '../../../shared/widgets/layout/collapsible_header_layout.dart';
 import '../../../shared/widgets/search/mobo_search_filter_bar.dart';
 
-/// A screen displaying a hierarchical list of stock locations.
+/// Lists the stock locations, with search, a usage filter and grouping.
 ///
-/// Supports searching, filtering by usage type (internal, customer, etc.),
-/// and grouping by parent location or name for efficient navigation.
+/// Groups by usage, by parent location or by the first letter of the name.
 class LocationListScreen extends StatefulWidget {
   final String title;
+
+  /// The usage the list is filtered by when it opens.
   final String initialUsage;
+
+  /// Limits the list to this location and everything under it.
   final int? parentLocationId;
+
+  /// Leaves out the app bar, for use inside a tab.
   final bool asTab;
 
   const LocationListScreen({
@@ -39,6 +44,7 @@ class LocationListScreen extends StatefulWidget {
   State<LocationListScreen> createState() => _LocationListScreenState();
 }
 
+/// Holds the search field and its debounce timer.
 class _LocationListScreenState extends State<LocationListScreen> {
   final TextEditingController _searchController = TextEditingController();
   Timer? _debounce;
@@ -50,7 +56,7 @@ class _LocationListScreenState extends State<LocationListScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final provider = context.read<LocationProvider>();
       provider.fetchLocations(
-        usage: widget.initialUsage,
+        usages: [widget.initialUsage],
         parentId: widget.parentLocationId,
       );
     });
@@ -64,6 +70,7 @@ class _LocationListScreenState extends State<LocationListScreen> {
     super.dispose();
   }
 
+  /// Searches half a second after the last change to the search field.
   void _onSearchChanged() {
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 500), () {
@@ -77,6 +84,7 @@ class _LocationListScreenState extends State<LocationListScreen> {
     await context.read<LocationProvider>().refresh();
   }
 
+  /// Clears the search, the filters and the grouping, and reloads.
   void _clearAllFilters() {
     _searchController.clear();
     final provider = context.read<LocationProvider>();
@@ -156,7 +164,25 @@ class _LocationListScreenState extends State<LocationListScreen> {
                           ),
                         ),
                       ),
-                      if (provider.totalCount > 0 &&
+                      // A grouped list counts its groups, as Odoo's pager does;
+                      // each group carries its own count.
+                      if (provider.selectedGroupBy != null &&
+                          provider.locations.isNotEmpty)
+                        PaginationControls(
+                          canGoToPreviousPage: false,
+                          canGoToNextPage: false,
+                          onPreviousPage: () {},
+                          onNextPage: () {},
+                          paginationText: PaginationControls.groupsText(
+                            _buildGroups(
+                              provider.locations,
+                              provider.selectedGroupBy!,
+                            ).length,
+                          ),
+                          isDark: isDark,
+                          theme: theme,
+                        )
+                      else if (provider.totalCount > 0 &&
                           provider.locations.isNotEmpty)
                         PaginationControls(
                           canGoToPreviousPage: provider.canGoToPreviousPage,
@@ -207,17 +233,21 @@ class _LocationListScreenState extends State<LocationListScreen> {
               return ListView(
                 children: [
                   const SizedBox(height: 48),
-                  EmptyState(
-                    title: 'No locations found',
-                    subtitle: hasActiveFilters
-                        ? 'Try adjusting your filters'
-                        : 'Locations will appear here',
-                    lottieAsset: 'assets/lotties/empty ghost.json',
-                    actionLabel: hasActiveFilters
-                        ? 'Clear All Filters'
-                        : 'Refresh',
-                    onAction: hasActiveFilters ? _clearAllFilters : _onRefresh,
-                  ),
+                  hasActiveFilters
+                      ? EmptyState(
+                          title: 'No results found',
+                          subtitle: 'Try adjusting your filters or group by',
+                          lottieAsset: 'assets/lotties/empty ghost.json',
+                          actionLabel: 'Clear All Filters',
+                          onAction: _clearAllFilters,
+                        )
+                      : EmptyState(
+                          title: 'No locations found',
+                          subtitle: 'Locations will appear here',
+                          lottieAsset: 'assets/lotties/empty ghost.json',
+                          actionLabel: 'Refresh',
+                          onAction: _onRefresh,
+                        ),
                 ],
               );
             }
@@ -268,8 +298,14 @@ class _LocationListScreenState extends State<LocationListScreen> {
     );
   }
 
+  /// The form the filter sheet gives a title in its value keys.
   static String _snake(String s) => s.toLowerCase().replaceAll(' ', '_');
 
+  /// A usage as the filter chip shows it (`internal` becomes `Internal`).
+  static String _usageTitle(String usage) =>
+      usage[0].toUpperCase() + usage.substring(1);
+
+  /// Opens the filter sheet and applies the chosen usages and grouping.
   void _showFilterBottomSheet() {
     final provider = context.read<LocationProvider>();
 
@@ -288,8 +324,8 @@ class _LocationListScreenState extends State<LocationListScreen> {
       options: usages
           .map(
             (u) => FilterOption(
-              title: u[0].toUpperCase() + u.substring(1),
-              value: provider.usage == u,
+              title: _usageTitle(u),
+              value: provider.usages.contains(u),
             ),
           )
           .toList(),
@@ -322,21 +358,15 @@ class _LocationListScreenState extends State<LocationListScreen> {
       filterGroups: [usageGroup],
       groupByOptions: [groupByGroup],
       onApply: (values) {
-        // `usage` is single-select in the old UI (a tap on a chip just
-        // selected that usage; there was no way to deselect). The shared
-        // widget renders these as independent checkboxes, so if more than
-        // one somehow comes back true we take the first match, and if
-        // none are true we fall back to the default 'internal' usage —
-        // mirroring the old widget's exclusivity behaviour.
-        String? selectedUsage;
-        for (final u in usages) {
-          final title = u[0].toUpperCase() + u.substring(1);
-          if (values['location_usage_${_snake(title)}'] == true) {
-            selectedUsage = u;
-            break;
-          }
+        // With no chip selected the list falls back to the default usage, which
+        // is also what Clear All gives.
+        var selectedUsages = [
+          for (final u in usages)
+            if (values['location_usage_${_snake(_usageTitle(u))}'] == true) u,
+        ];
+        if (selectedUsages.isEmpty) {
+          selectedUsages = List.of(LocationProvider.defaultUsages);
         }
-        selectedUsage ??= 'internal';
 
         String? groupBy;
         if (values['group_by_usage'] == true) {
@@ -348,7 +378,7 @@ class _LocationListScreenState extends State<LocationListScreen> {
         }
 
         provider.setGroupBy(groupBy);
-        provider.fetchLocations(usage: selectedUsage, forceRefresh: true);
+        provider.fetchLocations(usages: selectedUsages, forceRefresh: true);
       },
     );
   }
@@ -372,9 +402,10 @@ class _LocationListScreenState extends State<LocationListScreen> {
     return GroupByPill(label: label, theme: theme);
   }
 
+  /// How many filters are active, the search text included.
   int _activeFilterCount(LocationProvider provider) {
     int count = 0;
-    if (provider.usage.isNotEmpty && provider.usage != 'internal') count++;
+    if (!provider.hasDefaultUsages) count++;
     if (provider.parentId != null) count++;
     if (_searchController.text.trim().isNotEmpty) count++;
     return count;
@@ -389,6 +420,7 @@ class _LocationListScreenState extends State<LocationListScreen> {
     );
   }
 
+  /// Groups [items] by [groupBy]. The keys are the group titles.
   Map<String, List<StockLocation>> _buildGroups(
     List<StockLocation> items,
     String groupBy,

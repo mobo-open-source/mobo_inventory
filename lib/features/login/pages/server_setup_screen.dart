@@ -11,7 +11,8 @@ import '../../../core/theme/app_theme.dart';
 import '../../../shared/widgets/snackbars/custom_snackbar.dart';
 import 'login_layout.dart';
 
-/// Initial screen for configuring the Odoo server URL and selecting a database.
+/// First sign-in screen: the Odoo server address and, when there is a choice,
+/// its database.
 class ServerSetupScreen extends StatefulWidget {
   final bool isAddingAccount;
   final LoginProvider? provider;
@@ -30,6 +31,8 @@ class ServerSetupScreen extends StatefulWidget {
   State<ServerSetupScreen> createState() => _ServerSetupScreenState();
 }
 
+/// Looks the databases up as the address is typed and moves on to the
+/// credentials.
 class _ServerSetupScreenState extends State<ServerSetupScreen>
     with TickerProviderStateMixin {
   late AnimationController _databaseFadeController;
@@ -58,10 +61,8 @@ class _ServerSetupScreenState extends State<ServerSetupScreen>
       CurvedAnimation(parent: _databaseFadeController, curve: Curves.easeInOut),
     );
 
-    // Set by AppEntry when an already-logged-in session fails the
-    // module/access check on launch and gets signed out — surfaced here,
-    // once, instead of as a dialog that would otherwise reappear on every
-    // subsequent app start.
+    // Left by AppEntry after it signed out a session that failed its launch
+    // checks. Shown once, here.
     final signOutMessage =
         InventoryAccessService.consumePendingSignOutMessage();
     if (signOutMessage != null) {
@@ -78,10 +79,14 @@ class _ServerSetupScreenState extends State<ServerSetupScreen>
     super.dispose();
   }
 
+  /// Fades the database field in when there are databases to choose from, and
+  /// out otherwise.
   void _handleDatabaseFetch(LoginProvider provider) {
-    if (provider.urlCheck && provider.dropdownItems.isNotEmpty) {
+    if (!provider.databaseSettled &&
+        provider.urlCheck &&
+        provider.dropdownItems.isNotEmpty) {
       _databaseFadeController.forward();
-    } else if (!provider.urlCheck || provider.dropdownItems.isEmpty) {
+    } else {
       _databaseFadeController.reverse();
     }
   }
@@ -91,16 +96,17 @@ class _ServerSetupScreenState extends State<ServerSetupScreen>
       AppRoutes.login,
       extra: {
         'url': provider.getFullUrl(),
-        'database': provider.database!,
+        'database': provider.serverPicksDatabase ? '' : provider.database!,
         'isAddingAccount': widget.isAddingAccount,
+        'serverPicksDatabase': provider.serverPicksDatabase,
       },
     );
   }
 
   bool _canProceedToCredentials(LoginProvider provider) {
     return provider.urlController.text.trim().isNotEmpty &&
-        provider.database != null &&
-        provider.database!.isNotEmpty &&
+        (provider.serverPicksDatabase ||
+            (provider.database != null && provider.database!.isNotEmpty)) &&
         !provider.isLoadingDatabases &&
         provider.urlCheck;
   }
@@ -374,36 +380,6 @@ class _ServerSetupScreenState extends State<ServerSetupScreen>
                       },
                     ),
 
-                    // The server keeps its database list private and none could
-                    // be detected: the name is typed instead of picked.
-                    if (provider.manualDbEntryRequired) ...[
-                      LoginTextField(
-                        controller: provider.dbController,
-                        hint: 'Database Name',
-                        prefixIcon: HugeIcons.strokeRoundedDatabase,
-                        enabled: !provider.isLoadingDatabases,
-                        hasError: dbHasError,
-                        onChanged: (value) {
-                          provider.setDatabase(value.trim());
-                          setState(() {
-                            dbHasError = value.trim().isEmpty;
-                            inlineError = null;
-                          });
-                        },
-                        validator: (value) {
-                          if (!_shouldValidate) return null;
-                          if (value == null || value.trim().isEmpty) {
-                            return 'Database name is required';
-                          }
-                          return null;
-                        },
-                        autovalidateMode: _shouldValidate
-                            ? AutovalidateMode.onUserInteraction
-                            : AutovalidateMode.disabled,
-                      ),
-                      const SizedBox(height: 16),
-                    ],
-
                     if (provider.dbInfoMessage != null) ...[
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8.0),
@@ -439,6 +415,7 @@ class _ServerSetupScreenState extends State<ServerSetupScreen>
   }
 }
 
+/// Shows a list of matching [suggestions] under the address field in [child].
 class _CustomAutocompleteField extends StatefulWidget {
   final TextEditingController controller;
   final List<String> suggestions;
@@ -459,6 +436,7 @@ class _CustomAutocompleteField extends StatefulWidget {
       _CustomAutocompleteFieldState();
 }
 
+/// Filters the suggestions and keeps their overlay in step with the field.
 class _CustomAutocompleteFieldState extends State<_CustomAutocompleteField> {
   bool _showSuggestions = false;
   List<String> _filteredSuggestions = [];
@@ -540,6 +518,8 @@ class _CustomAutocompleteFieldState extends State<_CustomAutocompleteField> {
     }
   }
 
+  /// Filters the suggestions by the typed address, then shows, refreshes or
+  /// removes the overlay to match.
   void _updateSuggestions() {
     final text = widget.controller.text.toLowerCase().trim();
 
@@ -602,6 +582,7 @@ class _CustomAutocompleteFieldState extends State<_CustomAutocompleteField> {
     return url;
   }
 
+  /// Inserts the overlay after the current frame, unless it is already shown.
   void _showSuggestionsOverlay() {
     if (_filteredSuggestions.isEmpty || !widget.enableSuggestions) {
       return;
@@ -619,8 +600,8 @@ class _CustomAutocompleteFieldState extends State<_CustomAutocompleteField> {
     final backgroundColor = isDark ? AppTheme.darkPopupSurface : Colors.white;
     final textColor = isDark ? Colors.white : Colors.black87;
     final hoverColor = isDark
-        ? Colors.white.withOpacity(0.1)
-        : Colors.black.withOpacity(0.05);
+        ? Colors.white.withValues(alpha: 0.1)
+        : Colors.black.withValues(alpha: 0.05);
 
     _overlayEntry = OverlayEntry(
       builder: (overlayContext) => Positioned(
@@ -633,14 +614,14 @@ class _CustomAutocompleteFieldState extends State<_CustomAutocompleteField> {
             elevation: 4,
             color: backgroundColor,
             borderRadius: BorderRadius.circular(16),
-            shadowColor: Colors.black.withOpacity(0.2),
+            shadowColor: Colors.black.withValues(alpha: 0.2),
             child: Container(
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
                   color: isDark
-                      ? Colors.white.withOpacity(0.1)
-                      : Colors.black.withOpacity(0.1),
+                      ? Colors.white.withValues(alpha: 0.1)
+                      : Colors.black.withValues(alpha: 0.1),
                   width: 1,
                 ),
               ),

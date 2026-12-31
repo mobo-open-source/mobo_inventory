@@ -52,7 +52,9 @@ class FakeShell extends StatelessWidget {
 /// (or the status bar) and above the bottom bar.
 Rect tabBodyRect(WidgetTester tester) {
   final scaffold = tester.getRect(find.byType(Scaffold).first);
-  final navTop = tester.getTopLeft(find.byKey(const ValueKey('fake-bottom-nav'))).dy;
+  final navTop = tester
+      .getTopLeft(find.byKey(const ValueKey('fake-bottom-nav')))
+      .dy;
   final shellAppBar = find.byKey(fakeShellAppBarKey);
   final top = shellAppBar.evaluate().isEmpty
       ? MediaQuery.of(tester.element(find.byType(FakeShell))).padding.top

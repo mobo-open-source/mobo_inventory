@@ -3,31 +3,30 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../adjustment/models/inventory_adjustment_model.dart';
 
-/// "Select Location / Lot": picks which of a product's stock quants to count
-/// when it has more than one.
+/// Bottom sheet to pick which of a product's stock lines to count.
 ///
-/// A §19 bottom sheet that stays inside a short landscape screen: capped to
-/// the screen height, clear of the notch (`useSafeArea`), at most 640 wide,
-/// and with the list scrolling under a pinned title; when even the title
-/// would crowd the list out, the whole sheet scrolls. Pops the chosen
-/// [InventoryAdjustment], or null when dismissed.
+/// The list scrolls under a pinned title; on a very short screen the whole
+/// sheet scrolls. Pops the chosen [InventoryAdjustment], or null when
+/// dismissed.
 class AdjustmentPickerSheet extends StatelessWidget {
   final List<InventoryAdjustment> adjustments;
 
   const AdjustmentPickerSheet({super.key, required this.adjustments});
 
+  /// The widest the sheet gets on a large screen.
   static const double maxWidth = 640;
 
-  /// Below this the pinned handle + title would leave the list no room.
+  /// Below this height the pinned header would leave the list no room.
   static const double _minHeightForPinnedHeader = 200;
 
+  /// Opens the sheet and returns the chosen stock line.
   static Future<InventoryAdjustment?> show(
     BuildContext context, {
     required List<InventoryAdjustment> adjustments,
   }) {
     return showModalBottomSheet<InventoryAdjustment>(
       context: context,
-      // The sheet's own Container supplies the background and radius (§19).
+      // The sheet's own Material draws the background and corners.
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       useSafeArea: true,
@@ -41,15 +40,13 @@ class AdjustmentPickerSheet extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final media = MediaQuery.of(context);
     final isLandscape = media.orientation == Orientation.landscape;
-    // Room left by the safe area; a landscape phone has little, so the
-    // sheet may use most of it there.
+    // A landscape phone has little height, so the sheet may use most of it.
     final heightCap = media.size.height * (isLandscape ? 0.9 : 0.6);
     final bottomInset = media.padding.bottom;
 
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: heightCap),
-      // A Material rather than a decorated box, so the rows' ink splashes
-      // show on it.
+      // A Material, so the rows' ink splashes show on it.
       child: Material(
         color: isDark ? AppTheme.darkSurface : Colors.grey[50],
         shape: const RoundedRectangleBorder(
@@ -107,7 +104,6 @@ class AdjustmentPickerSheet extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // §19 drag handle.
         Padding(
           padding: const EdgeInsets.only(top: 12, bottom: 8),
           child: Container(

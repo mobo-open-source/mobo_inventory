@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
 
-/// A standard UI component for navigating through paginated data sets.
+/// The record count of a paged list, with previous and next arrows.
+///
+/// The arrows show only when there is another page to go to; a single page
+/// shows just its count. Leave the whole control out while there is no data, so
+/// an empty list shows no count.
 class PaginationControls extends StatelessWidget {
   final bool canGoToPreviousPage;
   final bool canGoToNextPage;
@@ -11,9 +15,8 @@ class PaginationControls extends StatelessWidget {
   final bool isDark;
   final ThemeData theme;
 
-  /// When true, an arrow is omitted entirely instead of shown greyed out once
-  /// there is no page to move to in that direction. Each arrow is judged on its
-  /// own, so the page you can still reach stays reachable.
+  /// Hides an arrow that has no page to move to, keeping its space, instead of
+  /// greying it out.
   final bool hideDisabledArrows;
 
   const PaginationControls({
@@ -25,20 +28,16 @@ class PaginationControls extends StatelessWidget {
     required this.paginationText,
     required this.isDark,
     required this.theme,
-    this.hideDisabledArrows = true,
+    this.hideDisabledArrows = false,
   });
 
-  /// The pager of a grouped list, as Odoo shows it: a grouped list pages
-  /// through its groups, not its records, so it reads `1-4/4` for four
-  /// groups — each group's header carries its own record count. (A grouped
-  /// kanban has no pager at all.)
+  /// The [paginationText] of a grouped list, such as `1-4/4` for four groups.
+  ///
+  /// As in Odoo, a grouped list pages through its groups, not its records.
   static String groupsText(int groupCount) => '1-$groupCount/$groupCount';
 
   @override
   Widget build(BuildContext context) {
-    // A single page (the usual case once a filter narrows the list) still
-    // shows its record count; only the arrows, which have nowhere to go, are
-    // left out.
     final hasOtherPages = canGoToPreviousPage || canGoToNextPage;
 
     final activeColor = isDark ? Colors.white : Colors.black87;
@@ -62,8 +61,9 @@ class PaginationControls extends StatelessWidget {
           child: Text(
             paginationText,
             style: TextStyle(
-              color: isDark ? Colors.white70 : Colors.black87,
+              color: isDark ? Colors.grey[300] : Colors.grey[700],
               fontSize: 13,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ),
@@ -94,17 +94,23 @@ class PaginationControls extends StatelessWidget {
     required Color activeColor,
     required Color dimColor,
   }) {
-    return SizedBox(
-      width: 32,
-      height: 36,
-      child: InkWell(
-        onTap: enabled ? onTap : null,
-        customBorder: const CircleBorder(),
-        child: Center(
-          child: HugeIcon(
-            icon: icon,
-            size: 20,
-            color: enabled ? activeColor : dimColor,
+    return Visibility(
+      visible: enabled || !hideDisabledArrows,
+      maintainSize: true,
+      maintainAnimation: true,
+      maintainState: true,
+      child: SizedBox(
+        width: 32,
+        height: 36,
+        child: InkWell(
+          onTap: enabled ? onTap : null,
+          customBorder: const CircleBorder(),
+          child: Center(
+            child: HugeIcon(
+              icon: icon,
+              size: 20,
+              color: enabled ? activeColor : dimColor,
+            ),
           ),
         ),
       ),

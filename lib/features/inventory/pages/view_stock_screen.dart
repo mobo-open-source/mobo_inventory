@@ -7,7 +7,7 @@ import '../widgets/location_tile.dart';
 import '../widgets/location_totals_row.dart';
 import '../../../shared/widgets/empty_state.dart';
 
-/// Screen displaying the stock breakdown across different locations for a specific product.
+/// Shows how much of a product each location holds.
 class ViewStockScreen extends StatefulWidget {
   final int productId;
   final String productName;
@@ -21,6 +21,7 @@ class ViewStockScreen extends StatefulWidget {
   State<ViewStockScreen> createState() => _ViewStockScreenState();
 }
 
+/// Loads the product's stock when the screen opens.
 class _ViewStockScreenState extends State<ViewStockScreen> {
   @override
   void initState() {
@@ -89,9 +90,7 @@ class _ViewStockScreenState extends State<ViewStockScreen> {
                         productName: _m2oName(q['product_id']).isNotEmpty
                             ? _m2oName(q['product_id'])
                             : widget.productName,
-                        onHandQty: _toDouble(
-                          q['available_quantity'] ?? q['quantity'],
-                        ),
+                        onHandQty: _toDouble(q['quantity']),
                         reservedQty: _toDouble(q['reserved_quantity']),
                       );
                     },
@@ -123,11 +122,17 @@ class _ViewStockScreenState extends State<ViewStockScreen> {
   }
 }
 
+/// A single-line table cell.
 class CellText extends StatelessWidget {
   final String text;
   final bool isDark;
   final bool bold;
-  const CellText(this.text, {required this.isDark, this.bold = false});
+  const CellText(
+    this.text, {
+    super.key,
+    required this.isDark,
+    this.bold = false,
+  });
 
   @override
   Widget build(BuildContext context) {

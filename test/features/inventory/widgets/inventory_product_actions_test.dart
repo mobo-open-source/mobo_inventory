@@ -135,9 +135,7 @@ void main() {
     testWidgets('stock on hand: "Locate" and "Edit" stay in the menu', (
       tester,
     ) async {
-      await tester.pumpWidget(
-        _card(onHand: 5, onEdit: () {}, onLocate: () {}),
-      );
+      await tester.pumpWidget(_card(onHand: 5, onEdit: () {}, onLocate: () {}));
 
       expect(find.byTooltip('Edit'), findsNothing);
       await tester.tap(find.byIcon(Icons.more_vert));

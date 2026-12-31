@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../../core/routing/refresh_on_tab_enter.dart';
+import '../../../core/services/access_rights_service.dart';
 import '../models/replenishment_orderpoint.dart';
 import '../providers/replenishment_provider.dart';
 import '../services/replenishment_service.dart';
@@ -14,6 +16,7 @@ import '../../../shared/widgets/pagination/pagination_controls.dart';
 import '../../../shared/widgets/loaders/list_shimmer.dart';
 import '../../../shared/widgets/snackbars/custom_snackbar.dart';
 import '../widgets/snooze_bottom_sheet.dart';
+import '../../../shared/widgets/cards/group_section_card.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/filters/active_filters_badge.dart';
 import '../../../shared/widgets/filters/group_by_pill.dart';
@@ -26,11 +29,11 @@ import '../../../shared/widgets/app_bar_profile_actions.dart';
 import '../../../core/services/error_manager.dart';
 import '../../../core/theme/app_theme.dart';
 
-/// A screen that displays a list of replenishment requirements (orderpoints).
+/// Replenishment list: reordering rules with search, filters and grouping.
 ///
-/// Provides capabilities for searching, filtering, and grouping replenishment items,
-/// as well as triggering manual or automatic replenishment actions and snoozing rules.
+/// Rules can be ordered, automated, snoozed and edited from the list.
 class ReplenishmentListScreen extends StatefulWidget {
+  /// The search to open with, instead of the one the provider holds.
   final String? initialSearchQuery;
 
   const ReplenishmentListScreen({super.key, this.initialSearchQuery});
@@ -40,18 +43,28 @@ class ReplenishmentListScreen extends StatefulWidget {
       _ReplenishmentListScreenState();
 }
 
-class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
+/// Holds the search box and which groups are open.
+class _ReplenishmentListScreenState extends State<ReplenishmentListScreen>
+    with RefreshOnTabEnter {
   late final TextEditingController _searchController;
   final Debouncer _searchDebouncer = Debouncer(milliseconds: 500);
 
   final Map<String, bool> _expandedGroups = {};
   bool _allGroupsExpanded = false;
   @override
+  int get tabBranch => AccessRightsService.replenishmentBranch;
+
+  /// Picks up orderpoints changed in Odoo since the last visit, keeping the
+  /// search and the filters.
+  @override
+  Future<void> onTabEntered() =>
+      context.read<ReplenishmentProvider>().fetch(syncShortages: true);
+
+  @override
   void initState() {
     super.initState();
 
-    // Coming back from the dashboard's recent items, the provider may
-    // already hold a search; show it so the box matches the list.
+    // The provider may already hold a search; the box must match the list.
     _searchController = TextEditingController(
       text:
           widget.initialSearchQuery ??
@@ -65,6 +78,8 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
     });
   }
 
+  /// Loads the initial search, or the whole list when the provider holds no
+  /// items.
   void _fetchData(ReplenishmentProvider provider) {
     if (widget.initialSearchQuery != null) {
       provider.fetch(
@@ -72,7 +87,7 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
         forceRefresh: true,
       );
     } else if (provider.items.isEmpty && !provider.isLoading) {
-      provider.fetch();
+      provider.fetch(syncShortages: true);
     }
   }
 
@@ -99,6 +114,7 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
     return provider.isGrouped || _activeFilterCount(provider) > 0;
   }
 
+  /// Opens the edit sheet for [item] and saves the result.
   Future<void> _edit(ReplenishmentOrderpoint item) async {
     context.read<LastOpenedProvider>().trackReplenishmentAccess(
       replenishmentId: item.id.toString(),
@@ -129,8 +145,7 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
       if (!mounted) return;
       CustomSnackbar.showSuccess(context, 'Saved changes');
     } catch (err) {
-      // e.g. "A replenishment rule already exists for this product on this
-      // location." when moving the rule onto another rule's location.
+      // Odoo refuses a location that already has a rule for this product.
       if (mounted) {
         CustomSnackbar.showError(
           context,
@@ -151,19 +166,25 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
     );
   }
 
+  /// Reloads the list, bringing Odoo's default filters back when none is on.
   Future<void> _refresh() async {
-    await context.read<ReplenishmentProvider>().fetch(forceRefresh: true);
+    final provider = context.read<ReplenishmentProvider>();
+    provider.restoreDefaultFilters();
+    await provider.fetch(forceRefresh: true, syncShortages: true);
   }
 
   /// Odoo's "Order" button for one orderpoint.
   Future<void> _order(ReplenishmentOrderpoint item) =>
       _runReplenishment(item, automate: false);
 
-  /// Odoo's "Automate" button: switches the orderpoint to automatic and
-  /// orders now, in one step.
+  /// Odoo's "Automate" button: switches the orderpoint to automatic and orders
+  /// at once.
   Future<void> _automate(ReplenishmentOrderpoint item) =>
       _runReplenishment(item, automate: true);
 
+  /// Orders [item], shows the outcome and reloads the list.
+  ///
+  /// The list is reloaded after a failure too.
   Future<void> _runReplenishment(
     ReplenishmentOrderpoint item, {
     required bool automate,
@@ -190,16 +211,14 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
       if (!mounted) return;
       await _showReplenishmentError(ReplenishmentError.from(err));
     } finally {
-      // Odoo recomputes every quantity as part of the call (and deletes an
-      // emptied manual orderpoint), so the list is stale either way. Without
-      // this, a successful Order left the same "To Order" figure on screen,
-      // inviting a second tap and a duplicate purchase line.
+      // Odoo recomputes the quantities and may delete the orderpoint. A stale
+      // "To Order" figure would invite a second, duplicate order.
       if (mounted) await provider.fetch(forceRefresh: true);
     }
   }
 
-  /// Odoo's "Snooze" button: hides the orderpoint from this list until the
-  /// chosen date.
+  /// Odoo's "Snooze" button: hides the orderpoint until the date the user
+  /// picks.
   Future<void> _snooze(ReplenishmentOrderpoint item) async {
     final res = await SnoozeBottomSheet.show(context);
     if (res == null || !mounted) return;
@@ -227,10 +246,9 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
     }
   }
 
-  /// Odoo's own reason (e.g. a missing route or vendor on the product), shown
-  /// as a dialog rather than a truncated snackbar. There is deliberately no
-  /// "Edit Product" button like the web client's: the app's product screen
-  /// is view-only, so the fix has to be made in Odoo itself.
+  /// Shows Odoo's own reason for a failure, such as a missing route or vendor.
+  ///
+  /// A dialog, as the reason can be too long for a snackbar.
   Future<void> _showReplenishmentError(
     ReplenishmentError error, {
     String title = 'Cannot Replenish',
@@ -281,6 +299,7 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
     );
   }
 
+  /// Group-by options, as orderpoint field to label.
   static const Map<String, String> _groupByLabels = {
     'warehouse_id': 'Warehouse',
     'location_id': 'Location',
@@ -298,22 +317,53 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
   void _showFilterBottomSheet() {
     final provider = context.read<ReplenishmentProvider>();
 
-    final statusGroup = FilterGroup(
-      title: 'Status',
+    // Odoo's Trigger side panel: one choice, on top of the filters.
+    final panel = provider.panelTrigger;
+    final panelGroup = FilterGroup(
+      title: 'Trigger',
+      singleSelect: true,
       options: [
-        FilterOption(title: 'To Reorder', value: provider.toReorder),
-        FilterOption(title: 'Include Snoozed', value: !provider.notSnoozed),
+        FilterOption(title: 'All', value: panel == null),
+        FilterOption(title: 'Auto', value: panel == 'auto'),
+        FilterOption(title: 'Manual', value: panel == 'manual'),
       ],
     );
 
-    // Selecting both triggers, or neither, lists every rule.
-    final triggerGroup = FilterGroup(
-      title: 'Trigger',
-      options: [
-        FilterOption(title: 'Manual', value: provider.trigger == 'manual'),
-        FilterOption(title: 'Auto', value: provider.trigger == 'auto'),
-      ],
-    );
+    // Odoo's Filters menu: Manual and Automatic are alternatives, the other
+    // sections narrow each other.
+    final filterSections = [
+      FilterGroup(
+        title: '',
+        id: 'odoo_trigger',
+        options: [
+          FilterOption(
+            title: 'Manual',
+            value: provider.triggers.contains('manual'),
+          ),
+          FilterOption(
+            title: 'Automatic',
+            value: provider.triggers.contains('auto'),
+          ),
+        ],
+      ),
+      FilterGroup(
+        title: '',
+        id: 'odoo_reorder',
+        options: [FilterOption(title: 'To Reorder', value: provider.toReorder)],
+      ),
+      FilterGroup(
+        title: '',
+        id: 'odoo_snoozed',
+        options: [
+          FilterOption(title: 'Not Snoozed', value: provider.notSnoozed),
+        ],
+      ),
+      FilterGroup(
+        title: '',
+        id: 'odoo_archived',
+        options: [FilterOption(title: 'Archived', value: provider.archived)],
+      ),
+    ];
 
     final groupByGroup = FilterGroup(
       title: 'Group By',
@@ -331,12 +381,18 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
     PremiumFilterBottomSheet.show(
       context: context,
       title: 'Filter & Group By',
-      filterGroups: [statusGroup, triggerGroup],
+      filterGroups: [panelGroup, ...filterSections],
       groupByOptions: [groupByGroup],
       onApply: (values) {
-        final manual = values['trigger_manual'] == true;
-        final auto = values['trigger_auto'] == true;
-        final trigger = manual == auto ? '' : (manual ? 'manual' : 'auto');
+        final triggers = {
+          if (values['odoo_trigger_manual'] == true) 'manual',
+          if (values['odoo_trigger_automatic'] == true) 'auto',
+        };
+        final panelTrigger = values['trigger_manual'] == true
+            ? 'manual'
+            : values['trigger_auto'] == true
+            ? 'auto'
+            : null;
 
         String? groupBy;
         for (final e in _groupByLabels.entries) {
@@ -348,28 +404,30 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
         _expandedGroups.clear();
         _allGroupsExpanded = false;
         provider.applyFilters(
-          notSnoozed: values['status_include_snoozed'] != true,
-          toReorder: values['status_to_reorder'] == true,
-          trigger: trigger,
+          notSnoozed: values['odoo_snoozed_not_snoozed'] == true,
+          toReorder: values['odoo_reorder_to_reorder'] == true,
+          triggers: triggers,
+          panelTrigger: panelTrigger,
+          clearPanelTrigger: panelTrigger == null,
+          archived: values['odoo_archived_archived'] == true,
           groupBy: groupBy,
         );
       },
     );
   }
 
-  /// The screen's own title bar (the shell shows none on this tab).
+  /// The screen's own title bar, as the shell shows none on this tab.
   ///
-  /// With [inHeader] it is built to sit in the scrolling header on a short
-  /// screen: the status bar is already cleared by the body's [SafeArea], and
-  /// it must not tint itself as "scrolled under" when the list scrolls.
+  /// With [inHeader] it is part of the scrolling header of a short screen. The
+  /// body's [SafeArea] already clears the status bar there, and the bar must
+  /// not tint itself as "scrolled under" when the list scrolls.
   AppBar _buildAppBar(bool isDark, ThemeData theme, {bool inHeader = false}) {
     return AppBar(
       primary: !inHeader,
       notificationPredicate: inHeader
           ? (_) => false
           : defaultScrollNotificationPredicate,
-      // Matches the shell's app bar on the other tabs, which is shorter in
-      // compact landscape.
+      // Matches the shell's app bar, which is shorter in landscape.
       toolbarHeight: isCompactHeight(context) ? 48 : null,
       automaticallyImplyLeading: false,
       title: Text(
@@ -381,7 +439,7 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
       ),
       actions: const [AppBarProfileActions()],
       backgroundColor: theme.scaffoldBackgroundColor,
-      foregroundColor: isDark ? Colors.white : theme.primaryColor,
+      foregroundColor: theme.primaryColor,
       elevation: 0,
       centerTitle: false,
       surfaceTintColor: Colors.transparent,
@@ -397,12 +455,9 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
     return Consumer<ReplenishmentProvider>(
       builder: (context, provider, _) => Scaffold(
         backgroundColor: Colors.transparent,
-        // On a short screen the title bar scrolls away with the list instead
-        // of staying pinned (see the header below).
+        // On a short screen the title bar is part of the scrolling header.
         appBar: compact ? null : _buildAppBar(isDark, theme),
-        // Under the app bar this is a no-op (the bar already takes the status
-        // bar). Without it, it keeps the list from scrolling up beneath the
-        // status bar.
+        // Keeps the list below the status bar when there is no app bar.
         body: SafeArea(
           left: false,
           right: false,
@@ -427,7 +482,9 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
                 Consumer<ReplenishmentProvider>(
                   builder: (context, provider, _) {
                     return Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      // The space below keeps cards from touching the pills as
+                      // they scroll under this row.
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                       color: theme.scaffoldBackgroundColor,
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -447,8 +504,8 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
                               ),
                             ),
                           ),
-                          // A grouped list pages its groups, as Odoo's
-                          // pager does; each group carries its own count.
+                          // A grouped list shows its group count, not a page
+                          // range.
                           if (provider.isGrouped) ...[
                             if (provider.groups.isNotEmpty)
                               PaginationControls(
@@ -535,27 +592,32 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
                   return ListView(
                     children: [
                       const SizedBox(height: 48),
-                      EmptyState(
-                        title: 'No replenishment items',
-                        subtitle: hasActiveFilters
-                            ? 'Try adjusting your filters'
-                            : 'Replenishment rules will appear here',
-                        lottieAsset: 'assets/lotties/empty ghost.json',
-                        actionLabel: hasActiveFilters
-                            ? 'Clear All Filters'
-                            : 'Refresh',
-                        onAction: hasActiveFilters
-                            ? () async {
+                      hasActiveFilters
+                          ? EmptyState(
+                              title: 'No results found',
+                              subtitle:
+                                  'Try adjusting your filters or group by',
+                              lottieAsset: 'assets/lotties/empty ghost.json',
+                              actionLabel: 'Clear All Filters',
+                              onAction: () async {
                                 _searchController.removeListener(
                                   _onSearchChanged,
                                 );
                                 _searchController.clear();
                                 _searchController.addListener(_onSearchChanged);
+                                _expandedGroups.clear();
+                                _allGroupsExpanded = false;
                                 provider.clearFilters();
                                 await provider.fetch(forceRefresh: true);
-                              }
-                            : _refresh,
-                      ),
+                              },
+                            )
+                          : EmptyState(
+                              title: 'No replenishment items',
+                              subtitle: 'Replenishment rules will appear here',
+                              lottieAsset: 'assets/lotties/empty ghost.json',
+                              actionLabel: 'Refresh',
+                              onAction: _refresh,
+                            ),
                     ],
                   );
                 }
@@ -573,7 +635,7 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
                   onRefresh: _refresh,
                   child: ListView.builder(
                     physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                     itemCount: provider.items.length,
                     itemBuilder: (context, index) {
                       return _tile(provider.items[index], isDark);
@@ -595,15 +657,17 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
 
   String _groupByLabel(String? key) => _groupByLabels[key] ?? 'None';
 
+  /// The provider's filters, plus one for a search.
   int _activeFilterCount(ReplenishmentProvider provider) {
     int count = provider.activeFilterCount;
     if (_searchController.text.trim().isNotEmpty) count++;
     return count;
   }
 
-  /// The grouped list, with its "N groups · N rules / Expand All" row pinned
-  /// above it — or, when [compact], as its first item so the row scrolls
-  /// away with the header.
+  /// The grouped list with its summary row.
+  ///
+  /// The row is pinned above the list or, when [compact], is its first item so
+  /// that it scrolls away with the header.
   Widget _buildGroupedList(
     ReplenishmentProvider provider,
     bool isDark,
@@ -616,7 +680,7 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
     final summary = Padding(
       padding: compact
           ? const EdgeInsets.only(bottom: 4)
-          : const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          : const EdgeInsets.fromLTRB(16, 4, 16, 12),
       child: Row(
         children: [
           Expanded(
@@ -655,7 +719,7 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
       onRefresh: _refresh,
       child: ListView.builder(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: EdgeInsets.fromLTRB(16, compact ? 8 : 0, 16, 16),
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         itemCount: groups.length + (compact ? 1 : 0),
         itemBuilder: (ctx, i) {
           if (compact && i == 0) return summary;
@@ -683,8 +747,8 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
     final isExpanded = _expandedGroups[group.key] ?? false;
     final items = provider.itemsForGroup(group.key);
 
-    // Rows load when a group is first shown open (ListView builds only the
-    // visible cards, so "Expand All" does not fire one request per group).
+    // Rows load when an open group is first built. The list builds only the
+    // visible cards, so Expand All does not fire one request per group.
     final failed = provider.isGroupFailed(group.key);
     if (isExpanded &&
         items == null &&
@@ -695,110 +759,48 @@ class _ReplenishmentListScreenState extends State<ReplenishmentListScreen> {
       });
     }
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      decoration: BoxDecoration(
-        // grey[900] in dark so the grey[850] cards nested in the group stay
-        // visible.
-        color: isDark ? Colors.grey[900] : Colors.white,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : Colors.black.withValues(alpha: 0.06),
-        ),
-        boxShadow: AppShadows.card,
-      ),
-      child: Column(
-        children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(12),
-            splashColor: Colors.transparent,
-            highlightColor: Colors.transparent,
-            onTap: () {
-              setState(() {
-                _expandedGroups[group.key] = !isExpanded;
-                _allGroupsExpanded = provider.groups.every(
-                  (g) => _expandedGroups[g.key] ?? false,
-                );
-              });
-            },
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  Expanded(
+    return GroupSectionCard(
+      title: group.label,
+      subtitle: '${group.count} ${group.count == 1 ? 'rule' : 'rules'}',
+      isExpanded: isExpanded,
+      onToggle: () {
+        setState(() {
+          _expandedGroups[group.key] = !isExpanded;
+          _allGroupsExpanded = provider.groups.every(
+            (g) => _expandedGroups[g.key] ?? false,
+          );
+        });
+      },
+      isLoading: items == null && !failed,
+      body: failed
+          ? TextButton.icon(
+              onPressed: () => provider.loadGroup(group.key),
+              icon: const Icon(Icons.refresh, size: 18),
+              label: const Text("Couldn't load this group. Retry"),
+            )
+          : Column(
+              children: [
+                ...?items?.map(
+                  (e) => Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: _tile(e, isDark),
+                  ),
+                ),
+                if (items != null && group.count > items.length)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
                     child: Text(
-                      group.label,
+                      'Showing ${items.length} of ${group.count}. '
+                      'Search or filter to narrow this group.',
+                      textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: isDark ? Colors.white : Colors.black,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 14,
+                        fontSize: 12,
+                        color: isDark ? Colors.grey[400] : Colors.grey[600],
                       ),
                     ),
                   ),
-                  StatusColors.buildStatusBadge(
-                    '${group.count}',
-                    theme.primaryColor,
-                    isDark: isDark,
-                  ),
-                  const SizedBox(width: 8),
-                  Icon(
-                    isExpanded ? Icons.expand_less : Icons.expand_more,
-                    color: isDark ? Colors.white70 : Colors.black87,
-                  ),
-                ],
-              ),
+              ],
             ),
-          ),
-          if (isExpanded)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: failed
-                  ? TextButton.icon(
-                      onPressed: () => provider.loadGroup(group.key),
-                      icon: const Icon(Icons.refresh, size: 18),
-                      label: const Text("Couldn't load this group. Retry"),
-                    )
-                  : items == null
-                  ? const Padding(
-                      padding: EdgeInsets.all(16),
-                      child: Center(
-                        child: SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      ),
-                    )
-                  : Column(
-                      children: [
-                        ...items.map(
-                          (e) => Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 6),
-                            child: _tile(e, isDark),
-                          ),
-                        ),
-                        if (group.count > items.length)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(
-                              'Showing ${items.length} of ${group.count}. '
-                              'Search or filter to narrow this group.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: isDark
-                                    ? Colors.grey[400]
-                                    : Colors.grey[600],
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-            ),
-        ],
-      ),
     );
   }
 

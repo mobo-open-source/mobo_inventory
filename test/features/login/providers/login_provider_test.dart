@@ -104,11 +104,11 @@ void main() {
         expect(provider.dropdownItems, ['prod']);
         expect(provider.database, 'prod');
         expect(provider.urlCheck, isTrue);
-        expect(provider.manualDbEntryRequired, isFalse);
-        expect(provider.dbInfoMessage, 'Detected default database: prod');
+        expect(provider.databaseSettled, isTrue);
+        expect(provider.dbInfoMessage, isNull);
       });
 
-      test('asks for the name when none can be detected', () async {
+      test('says the database manager is disabled', () async {
         when(
           () => mockDatabaseService.fetchDatabaseList(any()),
         ).thenThrow(const DatabaseListAccessDenied());
@@ -116,13 +116,13 @@ void main() {
 
         await provider.fetchDatabaseList();
 
-        expect(provider.manualDbEntryRequired, isTrue);
-        expect(provider.urlCheck, isTrue);
-        expect(provider.errorMessage, isNull);
+        expect(provider.urlCheck, isFalse);
+        expect(provider.dropdownItems, isEmpty);
         expect(
-          provider.dbInfoMessage,
-          'Could not discover default database. Please enter it manually.',
+          provider.errorMessage,
+          'The database manager has been disabled by the administrator',
         );
+        expect(provider.dbInfoMessage, isNull);
       });
 
       test('an empty list with nothing detected explains why', () async {
@@ -175,10 +175,10 @@ void main() {
 
       when(
         () => mockConnectivity.ensureInternetOrThrow(),
-      ).thenAnswer((_) async => null);
+      ).thenAnswer((_) async {});
       when(
         () => mockConnectivity.ensureServerReachable(any()),
-      ).thenAnswer((_) async => null);
+      ).thenAnswer((_) async {});
       when(
         () => mockSecureStorage.storePassword(any(), any()),
       ).thenAnswer((_) async {});
@@ -218,10 +218,10 @@ void main() {
 
       when(
         () => mockConnectivity.ensureInternetOrThrow(),
-      ).thenAnswer((_) async => null);
+      ).thenAnswer((_) async {});
       when(
         () => mockConnectivity.ensureServerReachable(any()),
-      ).thenAnswer((_) async => null);
+      ).thenAnswer((_) async {});
 
       final provider = LoginProvider();
 

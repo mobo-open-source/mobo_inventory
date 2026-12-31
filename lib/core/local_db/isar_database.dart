@@ -4,18 +4,27 @@ import 'dart:async';
 
 import 'entities/company_entity.dart';
 
+/// Opens the Isar database that holds the offline company list.
 class IsarDatabase {
   IsarDatabase._();
-  static Isar? _instance;
+  static Future<Isar>? _instance;
 
-  static Future<Isar> instance() async {
-    if (_instance != null) return _instance!;
+  /// Returns the open database, opening it on the first call.
+  ///
+  /// Concurrent callers share one opening, as Isar refuses a second one. A
+  /// failed opening is tried again on the next call.
+  static Future<Isar> instance() =>
+      _instance ??= _open().catchError((Object error) {
+        _instance = null;
+        throw error;
+      });
+
+  static Future<Isar> _open() async {
     final dir = await getApplicationDocumentsDirectory();
-    _instance = await Isar.open(
+    return Isar.open(
       [CompanyEntitySchema],
       directory: dir.path,
       inspector: false,
     );
-    return _instance!;
   }
 }

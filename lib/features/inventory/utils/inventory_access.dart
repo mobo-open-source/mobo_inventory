@@ -5,18 +5,17 @@ import '../../../core/services/access_rights_service.dart';
 
 /// The inventory screens' view of the user's Odoo access rights.
 ///
-/// Wraps the app-wide [AccessRightsService], which fails open: every answer
-/// is "allowed" until Odoo has definitely said no. [watch] subscribes the
-/// calling widget, so an action disappears once a "no" arrives. Where no
-/// service is provided (some widget tests) everything is allowed, matching
-/// that fail-open behaviour.
+/// Wraps [AccessRightsService], which fails open: an action is allowed until
+/// Odoo has said no. Without that service in the widget tree everything is
+/// allowed too.
 class InventoryAccess {
   const InventoryAccess._(this._service);
 
   final AccessRightsService? _service;
 
-  /// Reads the service from [context] and rebuilds the caller when its
-  /// answers change. Call from `build`.
+  /// Reads the rights from [context] and rebuilds the caller when they change.
+  ///
+  /// Call it from `build`.
   static InventoryAccess watch(BuildContext context) {
     try {
       return InventoryAccess._(context.watch<AccessRightsService>());
@@ -28,21 +27,22 @@ class InventoryAccess {
   bool _can(String model, String operation) =>
       _service?.can(model, operation) ?? true;
 
-  /// Create a product (the Inventory tab's create button).
+  /// Whether the user may create products.
   bool get canCreateProducts =>
       _can('product.template', 'create') && _can('product.product', 'create');
 
-  /// Edit a product's details (Edit Product, Save Changes).
+  /// Whether the user may edit a product's details.
   bool get canEditProducts =>
       _can('product.template', 'write') && _can('product.product', 'write');
 
-  /// Archive a product variant.
+  /// Whether the user may archive a product variant.
   bool get canArchiveProducts => _can('product.product', 'write');
 
-  /// Record a stock count (the product row's "Edit" action).
+  /// Whether the user may record a stock count.
   bool get canCountStock => _can('stock.quant', 'write');
 
-  /// Apply a stock count (`stock.quant.action_apply_inventory`).
+  /// Whether the user may apply a stock count
+  /// (`stock.quant.action_apply_inventory`).
   bool get canApplyInventoryAdjustment =>
       _service?.canApplyInventoryAdjustment ?? true;
 }

@@ -1,10 +1,12 @@
 import 'package:mobo_inv_app/core/services/odoo_session_manager.dart';
 import '../models/replenishment_orderpoint.dart';
+import '../../../core/odoo/odoo_compat.dart';
 import '../../../core/odoo/odoo_read_group.dart';
 
-/// One group of a server-side group-by: its display [label], the raw
-/// group-by [value] (a record id, or `false` for "none") and how many
-/// orderpoints fall in it.
+/// One group of a server-side group-by.
+///
+/// [value] is the raw group-by value, a record id or `false` for none, and
+/// [count] is the number of orderpoints in the group.
 class ReplenishmentGroup {
   final String key;
   final String label;
@@ -19,17 +21,26 @@ class ReplenishmentGroup {
   });
 }
 
+/// Reads, orders and edits reordering rules (`stock.warehouse.orderpoint`).
 class ReplenishmentService {
-  /// The same filters as Odoo's Replenishment search view: "Not Snoozed",
-  /// "To Reorder" and the trigger. An empty [trigger] means both manual and
-  /// automatic rules.
+  /// Builds the domain for the filters of Odoo's Replenishment screen.
+  ///
+  /// * [triggers]: its Manual and Automatic filters; both together list either.
+  /// * [panelTrigger]: its Trigger side panel; null is All.
+  /// * [archived]: its Archived filter.
+  ///
+  /// The panel narrows the filters: Manual and Automatic with the panel on
+  /// Manual list manual rules only.
   List<dynamic> buildDomain({
     String? searchQuery,
     bool notSnoozed = true,
     bool toReorder = false,
-    String trigger = 'manual',
+    Set<String> triggers = const {},
+    String? panelTrigger,
+    bool archived = false,
   }) {
     final domain = <dynamic>[];
+    if (archived) domain.add(['active', '=', false]);
     if (notSnoozed) {
       domain.add('|');
       domain.add(['snoozed_until', '=', false]);
@@ -38,9 +49,12 @@ class ReplenishmentService {
     if (toReorder) {
       domain.add(['qty_to_order', '>', 0.0]);
     }
-    if (trigger.isNotEmpty) {
-      domain.add(['trigger', '=', trigger]);
+    if (triggers.length == 1) {
+      domain.add(['trigger', '=', triggers.first]);
+    } else if (triggers.isNotEmpty) {
+      domain.add(['trigger', 'in', triggers.toList()..sort()]);
     }
+    if (panelTrigger != null) domain.add(['trigger', '=', panelTrigger]);
     if (searchQuery != null && searchQuery.trim().isNotEmpty) {
       final q = searchQuery.trim();
       domain.add('|');
@@ -52,19 +66,29 @@ class ReplenishmentService {
     return domain;
   }
 
-  Map<String, dynamic> _readContext(int? uid) => {
-    'lang': 'en_US',
-    'tz': 'Asia/Calcutta',
-    'uid': uid,
-  };
+  /// Creates the manual orderpoints for products whose forecast is negative.
+  ///
+  /// Runs `action_open_orderpoints`, as opening Odoo's Replenishment menu does;
+  /// it also removes the ones already refilled. Odoo creates these orderpoints
+  /// only when asked, so a list read without this call misses recent shortages.
+  /// The action it returns is meant for the web client and is ignored.
+  Future<void> generateManualOrderpoints() async {
+    await OdooSessionManager.callKwWithCompany({
+      'model': 'stock.warehouse.orderpoint',
+      'method': 'action_open_orderpoints',
+      'args': [],
+      'kwargs': {},
+    });
+  }
 
+  /// Loads the orderpoints matching [domain], by product and location.
+  ///
+  /// A null [limit] loads every match.
   Future<List<ReplenishmentOrderpoint>> fetchOrderpoints({
     required List<dynamic> domain,
     int? limit = 80,
     int offset = 0,
   }) async {
-    final session = await OdooSessionManager.getCurrentSession();
-
     final result = await OdooSessionManager.callKwWithCompany({
       'model': 'stock.warehouse.orderpoint',
       'method': 'search_read',
@@ -74,7 +98,6 @@ class ReplenishmentService {
         if (limit != null) 'limit': limit,
         'offset': offset,
         'order': 'product_id, location_id, id',
-        'context': _readContext(session?.userId),
         'domain': domain,
       },
     });
@@ -82,33 +105,30 @@ class ReplenishmentService {
     return list.map((e) => ReplenishmentOrderpoint.fromJson(e)).toList();
   }
 
+  /// Counts the orderpoints matching [domain].
   Future<int> getCount({required List<dynamic> domain}) async {
-    final session = await OdooSessionManager.getCurrentSession();
     final res = await OdooSessionManager.callKwWithCompany({
       'model': 'stock.warehouse.orderpoint',
       'method': 'search_count',
       'args': [domain],
-      'kwargs': {'context': _readContext(session?.userId)},
+      'kwargs': {},
     });
     return (res as num).toInt();
   }
 
-  /// Counts the orderpoints matching [domain] per value of [groupByField],
-  /// on the server, so the groups cover every record and not just one page.
+  /// Counts the orderpoints matching [domain] per value of [groupByField].
   ///
-  /// `product_category_id` is stored on 16-18 but a plain related field on
-  /// 19, where it cannot be grouped on directly; there the category is
-  /// grouped through the product instead.
+  /// Counting on the server covers every record, not just one page. When
+  /// grouping on `product_category_id` fails, as it is not stored on Odoo 19,
+  /// the category is grouped through the product instead.
   Future<List<ReplenishmentGroup>> fetchGroups({
     required List<dynamic> domain,
     required String groupByField,
   }) async {
-    final session = await OdooSessionManager.getCurrentSession();
     Future<dynamic> readGroup(String field) => OdooReadGroup.counts(
       model: 'stock.warehouse.orderpoint',
       domain: domain,
       groupBy: field,
-      context: _readContext(session?.userId),
     );
 
     String field = groupByField;
@@ -143,6 +163,7 @@ class ReplenishmentService {
     return groups;
   }
 
+  /// The label of the group whose [field] is empty.
   static String _undefinedLabel(String field) {
     switch (field) {
       case 'warehouse_id':
@@ -156,42 +177,38 @@ class ReplenishmentService {
     }
   }
 
-  /// Runs Odoo's "Order" button (`action_replenish`) and returns the name of
-  /// the order it generated (e.g. `P00012`), or null when Odoo reports none.
+  /// Orders [ids], as Odoo's "Order" button does (`action_replenish`).
   ///
-  /// On 17, 18 and 19 a single-record call answers with a
-  /// `display_notification` client action whose first link is the order
-  /// created. A procurement failure (no route, no vendor, ...) is raised as a
-  /// `RedirectWarning` carrying Odoo's own reason — see
+  /// Returns the name of the generated order, such as `P00012`, or null when
+  /// Odoo reports none; it names the order only for a single record. A
+  /// procurement failure arrives as a `RedirectWarning`; see
   /// `ReplenishmentError.from`.
   Future<String?> actionReplenish({required List<int> ids}) async {
     final result = await OdooSessionManager.callKwWithCompany({
       'model': 'stock.warehouse.orderpoint',
       'method': 'action_replenish',
       'args': [ids],
-      'kwargs': {'context': _context()},
+      'kwargs': {},
     });
     return _generatedOrderName(result);
   }
 
-  /// Runs Odoo's "Automate" button (`action_replenish_auto`): sets the
-  /// orderpoint's trigger to `auto` and orders now. Both happen in one
-  /// transaction, so when the order fails the trigger is not changed either.
+  /// Automates [ids], as Odoo's "Automate" button does
+  /// (`action_replenish_auto`).
+  ///
+  /// Sets the trigger to `auto` and orders at once, in one transaction: when
+  /// the order fails, the trigger does not change either.
   Future<String?> actionReplenishAuto({required List<int> ids}) async {
     final result = await OdooSessionManager.callKwWithCompany({
       'model': 'stock.warehouse.orderpoint',
       'method': 'action_replenish_auto',
       'args': [ids],
-      'kwargs': {'context': _context()},
+      'kwargs': {},
     });
     return _generatedOrderName(result);
   }
 
-  // The same lang/tz this service has always sent. The web client's
-  // `params` / `debug` / `actionStack` entries are deliberately gone: they
-  // describe the browser's URL state and mean nothing over RPC.
-  Map<String, dynamic> _context() => {'lang': 'en_US', 'tz': 'Asia/Calcutta'};
-
+  /// The label of the first link in the notification Odoo answers with.
   static String? _generatedOrderName(dynamic result) {
     if (result is! Map) return null;
     final params = result['params'];
@@ -204,15 +221,12 @@ class ReplenishmentService {
     return null;
   }
 
-  /// Runs Odoo's Snooze wizard (`stock.orderpoint.snooze`) for [ids].
+  /// Snoozes [ids] through Odoo's Snooze wizard (`stock.orderpoint.snooze`).
   ///
-  /// On 17, 18 and 19 the wizard fills `snoozed_until` from
-  /// `predefined_date` in an `@api.onchange` — which only ever runs in the
-  /// web client's form, never on an RPC `create`/`write`. Sending just
-  /// `predefined_date` therefore left `snoozed_until` empty, and
-  /// `action_snooze` wrote that empty date onto the orderpoints: every
-  /// 1 Day / 1 Week / 1 Month snooze actually *cleared* the snooze. The date
-  /// is computed here exactly as that onchange computes it, and sent along.
+  /// `snoozed_until` must be sent along with `predefined_date`. The wizard
+  /// fills it in an `@api.onchange`, which never runs for a call over RPC, and
+  /// `action_snooze` with an empty date clears the snooze instead of setting
+  /// it.
   ///
   /// Returns the date the orderpoints are snoozed until.
   Future<DateTime> snoozeOrderpoints({
@@ -222,8 +236,6 @@ class ReplenishmentService {
   }) async {
     final until = snoozeDateFor(predefinedDate, customDate: customDate);
     final context = {
-      'lang': 'en_US',
-      'tz': 'Asia/Calcutta',
       'active_model': 'stock.warehouse.orderpoint',
       'active_ids': ids,
     };
@@ -257,10 +269,10 @@ class ReplenishmentService {
     return until;
   }
 
-  /// The date the wizard's `_onchange_predefined_date` would pick: today
-  /// plus 1 day / 1 week / 1 month (the month clamped to its last day, as
-  /// `dateutil.relativedelta` does — Jan 31 + 1 month is Feb 28/29), or the
-  /// custom date as given.
+  /// The date Odoo's snooze wizard picks for [predefinedDate].
+  ///
+  /// Today plus one day, week or month, or [customDate] for `custom`. A month
+  /// ends on its last day at the latest: 31 January gives 28 or 29 February.
   static DateTime snoozeDateFor(String predefinedDate, {DateTime? customDate}) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
@@ -285,14 +297,16 @@ class ReplenishmentService {
     }
   }
 
+  /// Formats [d] as Odoo's `yyyy-MM-dd` date.
   static String _odooDate(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}-'
       '${d.month.toString().padLeft(2, '0')}-'
       '${d.day.toString().padLeft(2, '0')}';
 
-  /// The internal locations an orderpoint of [companyId] can be moved to —
-  /// Odoo's Location column checks the company, so other companies' locations
-  /// would be rejected on save.
+  /// Loads the internal locations an orderpoint of [companyId] can be moved to.
+  ///
+  /// Odoo rejects another company's location on save, so only the company's own
+  /// and the shared ones are listed.
   Future<List<Map<String, dynamic>>> fetchLocations({int? companyId}) async {
     final result = await OdooSessionManager.callKwWithCompany({
       'model': 'stock.location',
@@ -316,6 +330,11 @@ class ReplenishmentService {
     return (result as List).cast<Map<String, dynamic>>();
   }
 
+  /// Writes the given values on orderpoint [id], leaving out the null ones.
+  ///
+  /// [manualToOrderQty] overrides the quantity Odoo computes from the minimum
+  /// and maximum until the rule is ordered, so pass it only when the user
+  /// changed it. See [OdooCompat.orderpointManualQtyField].
   Future<void> updateOrderpointValues({
     required int id,
     double? minQty,
@@ -327,38 +346,21 @@ class ReplenishmentService {
     if (locationId != null) vals['location_id'] = locationId;
     if (minQty != null) vals['product_min_qty'] = minQty;
     if (maxQty != null) vals['product_max_qty'] = maxQty;
-    if (manualToOrderQty != null)
-      vals['qty_to_order_manual'] = manualToOrderQty;
+    if (manualToOrderQty != null) {
+      final compat = await OdooCompat.current();
+      vals[compat.orderpointManualQtyField] = manualToOrderQty;
+    }
 
     if (vals.isEmpty) return;
 
-    try {
-      await OdooSessionManager.callKwWithCompany({
-        'model': 'stock.warehouse.orderpoint',
-        'method': 'write',
-        'args': [
-          [id],
-          vals,
-        ],
-        'kwargs': {},
-      });
-    } catch (e) {
-      rethrow;
-    }
-  }
-
-  Future<void> updateMinQty({required int id, required double minQty}) async {
-    await updateOrderpointValues(id: id, minQty: minQty);
-  }
-
-  Future<void> updateMaxQty({required int id, required double maxQty}) async {
-    await updateOrderpointValues(id: id, maxQty: maxQty);
-  }
-
-  Future<void> updateManualToOrderQty({
-    required int id,
-    required double qty,
-  }) async {
-    await updateOrderpointValues(id: id, manualToOrderQty: qty);
+    await OdooSessionManager.callKwWithCompany({
+      'model': 'stock.warehouse.orderpoint',
+      'method': 'write',
+      'args': [
+        [id],
+        vals,
+      ],
+      'kwargs': {},
+    });
   }
 }

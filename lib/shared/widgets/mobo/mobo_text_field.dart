@@ -6,11 +6,13 @@ import 'mobo_field_shell.dart';
 
 /// A text field in the Mobo field shell.
 ///
-/// Built on a [FormField] so it takes part in an enclosing [Form] exactly as
-/// a `TextFormField` would, while the shell — not the input — draws the
-/// border, the label and the error message. The inner field is stripped of
-/// every Material border and of its own error text, so nothing is drawn
-/// twice.
+/// Takes part in an enclosing [Form] through a [FormField]. The shell, not the
+/// input, draws the border, the label and the error message, so the inner field
+/// has every Material border and its own error text removed.
+///
+/// [validator] receives the text typed into the field, or the text [controller]
+/// held when the field was first built. Text set on the controller later from
+/// code is not seen by it until the user types.
 class MoboTextField extends StatefulWidget {
   const MoboTextField({
     super.key,
@@ -72,7 +74,10 @@ class MoboTextField extends StatefulWidget {
   State<MoboTextField> createState() => _MoboTextFieldState();
 }
 
+/// Rebuilds on focus changes, so the shell can draw its focus border.
 class _MoboTextFieldState extends State<MoboTextField> {
+  /// Created only when the caller passes no focus node, and disposed with the
+  /// field.
   FocusNode? _ownedFocusNode;
 
   FocusNode get _focusNode =>
@@ -139,8 +144,6 @@ class _MoboTextFieldState extends State<MoboTextField> {
                   cursorColor: colors.primary,
                   style: MoboType.fieldValue(colors.textPrimary),
                   onChanged: (value) {
-                    // Keeps the enclosing Form's view of this field in step
-                    // with the controller the caller owns.
                     field.didChange(value);
                     widget.onChanged?.call(value);
                   },
@@ -154,8 +157,8 @@ class _MoboTextFieldState extends State<MoboTextField> {
                       size: 16,
                       italic: true,
                     ),
-                    // The shell owns every border and the error message, so
-                    // the input must not draw either.
+                    // The shell owns every border and the error message, so the
+                    // input must not draw either.
                     border: InputBorder.none,
                     enabledBorder: InputBorder.none,
                     focusedBorder: InputBorder.none,

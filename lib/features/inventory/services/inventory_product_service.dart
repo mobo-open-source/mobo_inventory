@@ -1,24 +1,12 @@
-import 'package:flutter/foundation.dart';
-import 'package:odoo_rpc/odoo_rpc.dart';
 import '../../../core/services/odoo_session_manager.dart';
 import '../models/inventory_product.dart';
-import '../repository/inventory_product_repository.dart';
 
-/// Service for fetching and managing product data from Odoo.
+/// Reads and archives products in Odoo.
 class InventoryProductService {
-  Future<OdooClient> _getClient() async {
-    final client = await OdooSessionManager.getClientEnsured();
-    return client;
-  }
-
-  /// Fields every product list reads; [InventoryProduct.fromJson] uses them.
+  /// Fields read for a variant, as [InventoryProduct.fromJson] expects them.
   ///
-  /// Without an explicit whitelist, Odoo returns every field on the model —
-  /// including every image resolution variant (image_256, image_512,
-  /// image_1024, image_1920) as full base64 payloads, since bin_size is
-  /// false. Only image_128 is ever read; fetching the rest bloats the
-  /// response enough to get the connection dropped mid-stream on slower
-  /// links.
+  /// Product reads need an explicit list. Without one Odoo returns every image
+  /// size as base64, which can get the connection dropped on a slow link.
   static const List<String> listFields = [
     'id',
     'name',
@@ -37,68 +25,53 @@ class InventoryProductService {
     'image_128',
   ];
 
-  /// The product list's filters as an Odoo domain; the grouped view uses the
-  /// same one.
+  /// Fields read for a template row: [listFields] as `product.template` names
+  /// them, plus the variant the row opens.
   ///
-  /// [categoryIds] match their sub-categories too (`child_of`), as Odoo's own
-  /// category filter does: products sit in leaf categories such as
-  /// "Furniture / Office", so a parent like "Furniture" holds none itself.
-  /// [isStorable] is the `is_storable` flag Odoo 18 introduced when it folded
-  /// the "Storable Product" type into "Goods"; before 18 storable is
-  /// [productType] `product`.
+  /// A template has `list_price` instead of `lst_price`, and no `free_qty`.
+  static const List<String> templateFields = [
+    'id',
+    'name',
+    'display_name',
+    'default_code',
+    'barcode',
+    'qty_available',
+    'virtual_available',
+    'incoming_qty',
+    'outgoing_qty',
+    'standard_price',
+    'list_price',
+    'uom_id',
+    'categ_id',
+    'image_128',
+    'product_variant_id',
+    'product_variant_count',
+  ];
+
+  /// Builds the product list's search domain, for `product.template`.
+  ///
+  /// The list holds templates, as Odoo's Inventory › Products menu does, so its
+  /// counts match Odoo's. The grouped view uses the same domain.
+  ///
+  /// [filterDomain] holds the filters chosen from Odoo's own Products search
+  /// (see `OdooSearchFilters.domainFor`). Odoo leaves out archived products by
+  /// itself, so no `active` term is added. [isStorable] needs the `is_storable`
+  /// field, which exists from Odoo 18 on.
   static List<dynamic> buildDomain({
     String? searchQuery,
-    List<int>? categoryIds,
-    bool? inStockOnly,
-    String? productType,
+    List<dynamic> filterDomain = const [],
     bool? isStorable,
-    bool? availableInPos,
-    bool? saleOk,
-    bool? purchaseOk,
     bool? hasActivityException,
-    bool? isActive,
     bool? hasNegativeStock,
   }) {
-    List<dynamic> domain = [];
-
-    if (categoryIds != null && categoryIds.isNotEmpty) {
-      domain.add(['categ_id', 'child_of', categoryIds]);
-    }
-
-    if (inStockOnly == true) {
-      domain.add(['qty_available', '>', 0]);
-    } else if (inStockOnly == false) {
-      domain.add(['qty_available', '<=', 0]);
-    }
-
-    if (productType != null) {
-      domain.add(['type', '=', productType]);
-    }
+    List<dynamic> domain = [...filterDomain];
 
     if (isStorable == true) {
       domain.add(['is_storable', '=', true]);
     }
 
-    if (availableInPos == true) {
-      domain.add(['available_in_pos', '=', true]);
-    }
-
-    if (saleOk == true) {
-      domain.add(['sale_ok', '=', true]);
-    }
-
-    if (purchaseOk == true) {
-      domain.add(['purchase_ok', '=', true]);
-    }
-
     if (hasActivityException == true) {
       domain.add(['activity_exception_decoration', '!=', false]);
-    }
-
-    if (isActive == true) {
-      domain.add(['active', '=', true]);
-    } else if (isActive == false) {
-      domain.add(['active', '=', false]);
     }
 
     if (hasNegativeStock == true) {
@@ -107,183 +80,247 @@ class InventoryProductService {
       domain.add(['virtual_available', '<', 0]);
     }
 
+    // A variant's own reference must find its template too. A template's
+    // barcode already searches its variants'.
     if (searchQuery != null && searchQuery.isNotEmpty) {
-      domain.add('|');
-      domain.add(['name', 'ilike', searchQuery]);
-      domain.add('|');
-      domain.add(['default_code', 'ilike', searchQuery]);
-      domain.add(['barcode', 'ilike', searchQuery]);
+      domain.addAll([
+        '|',
+        '|',
+        '|',
+        ['name', 'ilike', searchQuery],
+        ['default_code', 'ilike', searchQuery],
+        ['product_variant_ids.default_code', 'ilike', searchQuery],
+        ['barcode', 'ilike', searchQuery],
+      ]);
     }
 
     return domain;
   }
 
-  /// Fetches a list of products based on various filters and search queries.
+  /// Reads the `product.template` rows matching [domain], each with its
+  /// variants' free quantity summed.
+  static Future<List<InventoryProduct>> readTemplates({
+    required List<dynamic> domain,
+    required Map<String, dynamic> context,
+    int limit = 80,
+    int offset = 0,
+  }) async {
+    final result = await OdooSessionManager.callKwWithCompany({
+      'model': 'product.template',
+      'method': 'search_read',
+      'args': [domain],
+      'kwargs': {
+        'fields': templateFields,
+        'limit': limit,
+        'offset': offset,
+        'context': context,
+      },
+    });
+    final rows = (result as List).cast<Map<String, dynamic>>();
+    final freeQty = await _freeQtyByTemplate([
+      for (final row in rows)
+        if (row['id'] is int) row['id'] as int,
+    ]);
+    return [
+      for (final row in rows)
+        InventoryProduct.fromTemplateJson(
+          row,
+          freeQty: freeQty[row['id']] ?? 0,
+        ),
+    ];
+  }
+
+  /// Sums the active variants' `free_qty` per template.
+  ///
+  /// Empty when it can't be read: Free to Use then shows 0 instead of the whole
+  /// list failing.
+  static Future<Map<int, double>> _freeQtyByTemplate(
+    List<int> templateIds,
+  ) async {
+    if (templateIds.isEmpty) return {};
+    try {
+      final result = await OdooSessionManager.callKwWithCompany({
+        'model': 'product.product',
+        'method': 'search_read',
+        'args': [
+          [
+            ['product_tmpl_id', 'in', templateIds],
+          ],
+        ],
+        'kwargs': {
+          'fields': ['product_tmpl_id', 'free_qty'],
+        },
+      });
+      final totals = <int, double>{};
+      for (final row in (result as List).whereType<Map>()) {
+        if (row['product_tmpl_id'] case [final int id, ...]) {
+          final qty = row['free_qty'];
+          totals[id] = (totals[id] ?? 0) + (qty is num ? qty.toDouble() : 0);
+        }
+      }
+      return totals;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  /// Fetches the variants of [templateId] an action can apply to.
+  ///
+  /// These are the active ones, or all of them for an archived template.
+  static Future<List<InventoryProduct>> fetchVariants(int templateId) async {
+    final result = await OdooSessionManager.callKwWithCompany({
+      'model': 'product.product',
+      'method': 'search_read',
+      'args': [
+        [
+          ['product_tmpl_id', '=', templateId],
+        ],
+      ],
+      'kwargs': {
+        'fields': [...listFields, 'active'],
+        'context': {'active_test': false, 'bin_size': false},
+      },
+    });
+    final rows = (result as List).cast<Map<String, dynamic>>();
+    final active = rows.where((r) => r['active'] == true).toList();
+    return (active.isNotEmpty ? active : rows)
+        .map(InventoryProduct.fromJson)
+        .toList();
+  }
+
+  /// Archives or unarchives variant [variantId] and keeps its template in step.
+  ///
+  /// Uses `action_archive` and `action_unarchive`, which are public on Odoo 16
+  /// to 20. Later releases deprecate `toggle_active`, and a plain `active`
+  /// write skips Odoo's product overrides.
+  ///
+  /// Whether those overrides also move the template differs per release, so the
+  /// template is checked afterwards and moved only if it disagrees. The variant
+  /// must go first: unarchiving a template with no active variant makes Odoo
+  /// create a new one.
+  static Future<void> setVariantArchived(
+    int variantId, {
+    required bool archived,
+  }) async {
+    await OdooSessionManager.callKwWithCompany({
+      'model': 'product.product',
+      'method': archived ? 'action_archive' : 'action_unarchive',
+      'args': [
+        [variantId],
+      ],
+      'kwargs': {},
+    });
+
+    final variant = await OdooSessionManager.callKwWithCompany({
+      'model': 'product.product',
+      'method': 'read',
+      'args': [
+        [variantId],
+        ['product_tmpl_id'],
+      ],
+      'kwargs': {},
+    });
+    final templateId = switch (variant) {
+      [{'product_tmpl_id': [final int id, ...]}, ...] => id,
+      _ => null,
+    };
+    if (templateId == null) return;
+
+    final template = await OdooSessionManager.callKwWithCompany({
+      'model': 'product.template',
+      'method': 'read',
+      'args': [
+        [templateId],
+        ['active'],
+      ],
+      'kwargs': {},
+    });
+    final templateActive =
+        template is List &&
+        template.isNotEmpty &&
+        template.first['active'] == true;
+
+    if (archived) {
+      if (!templateActive) return;
+      final activeVariants = await OdooSessionManager.callKwWithCompany({
+        'model': 'product.product',
+        'method': 'search_count',
+        'args': [
+          [
+            ['product_tmpl_id', '=', templateId],
+            ['active', '=', true],
+          ],
+        ],
+        'kwargs': {},
+      });
+      if (activeVariants is int && activeVariants > 0) return;
+    } else if (templateActive) {
+      return;
+    }
+
+    await OdooSessionManager.callKwWithCompany({
+      'model': 'product.template',
+      'method': archived ? 'action_archive' : 'action_unarchive',
+      'args': [
+        [templateId],
+      ],
+      'kwargs': {},
+    });
+  }
+
+  /// Fetches one page of product rows.
   Future<List<InventoryProduct>> fetchProducts({
     String? searchQuery,
-    List<int>? categoryIds,
-    bool? inStockOnly,
-    String? productType,
+    List<dynamic> filterDomain = const [],
     bool? isStorable,
-    bool? availableInPos,
-    bool? saleOk,
-    bool? purchaseOk,
     bool? hasActivityException,
-    bool? isActive,
     bool? hasNegativeStock,
     int limit = 80,
     int offset = 0,
   }) async {
-    final client = await _getClient();
-    final session = await OdooSessionManager.getCurrentSession();
-
     final domain = buildDomain(
       searchQuery: searchQuery,
-      categoryIds: categoryIds,
-      inStockOnly: inStockOnly,
-      productType: productType,
+      filterDomain: filterDomain,
       isStorable: isStorable,
-      availableInPos: availableInPos,
-      saleOk: saleOk,
-      purchaseOk: purchaseOk,
       hasActivityException: hasActivityException,
-      isActive: isActive,
       hasNegativeStock: hasNegativeStock,
     );
 
-    try {
-      if (kDebugMode) {
-        for (var item in domain) {
-          if (item is String && !['|', '&', '!'].contains(item)) {}
-        }
-      }
-
-      final result = await OdooSessionManager.callKwWithCompany({
-        'model': 'product.product',
-        'method': 'search_read',
-        'args': [
-          [...domain],
-        ],
-        'kwargs': {
-          'fields': listFields,
-          'limit': limit,
-          'offset': offset,
-          'context': {
-            'lang': 'en_US',
-            'tz': 'Asia/Calcutta',
-            'uid': session?.userId,
-
-            'bin_size': false,
-            'default_is_storable': true,
-          },
-        },
-      });
-
-      if (kDebugMode) {}
-      final list = (result as List).cast<Map<String, dynamic>>();
-
-      if (kDebugMode) {
-        for (int i = 0; i < list.length && i < 15; i++) {
-          final r = list[i];
-        }
-      }
-      final products = list
-          .map((json) => InventoryProduct.fromJson(json))
-          .toList();
-
-      try {
-        await InventoryProductRepository().replaceCache(products);
-      } catch (e) {}
-      return products;
-    } catch (e) {
-      rethrow;
-    }
+    return readTemplates(
+      domain: domain,
+      limit: limit,
+      offset: offset,
+      context: {'bin_size': false, 'default_is_storable': true},
+    );
   }
 
+  /// Counts the products [fetchProducts] matches across all pages.
   Future<int> getProductCount({
     String? searchQuery,
-    List<int>? categoryIds,
-    bool? inStockOnly,
-    String? productType,
+    List<dynamic> filterDomain = const [],
     bool? isStorable,
-    bool? availableInPos,
-    bool? saleOk,
-    bool? purchaseOk,
     bool? hasActivityException,
-    bool? isActive,
     bool? hasNegativeStock,
   }) async {
-    final client = await _getClient();
-    final session = await OdooSessionManager.getCurrentSession();
-
     final domain = buildDomain(
       searchQuery: searchQuery,
-      categoryIds: categoryIds,
-      inStockOnly: inStockOnly,
-      productType: productType,
+      filterDomain: filterDomain,
       isStorable: isStorable,
-      availableInPos: availableInPos,
-      saleOk: saleOk,
-      purchaseOk: purchaseOk,
       hasActivityException: hasActivityException,
-      isActive: isActive,
       hasNegativeStock: hasNegativeStock,
     );
 
-    try {
-      if (kDebugMode) {}
+    final result = await OdooSessionManager.callKwWithCompany({
+      'model': 'product.template',
+      'method': 'search_count',
+      'args': [
+        [...domain],
+      ],
+      'kwargs': {
+        'context': {'bin_size': true, 'default_is_storable': true},
+      },
+    });
 
-      final result = await OdooSessionManager.callKwWithCompany({
-        'model': 'product.product',
-        'method': 'search_count',
-        'args': [
-          [...domain],
-        ],
-        'kwargs': {
-          'context': {
-            'lang': 'en_US',
-            'tz': 'Asia/Calcutta',
-            'uid': session?.userId,
-            'bin_size': true,
-            'default_is_storable': true,
-          },
-        },
-      });
-
-      if (kDebugMode) {}
-      return result as int;
-    } catch (e) {
-      rethrow;
-    }
-  }
-
-  /// Product categories as `id` → full path ("Furniture / Office"), so
-  /// sub-categories that share a name stay apart.
-  Future<Map<int, String>> fetchCategories() async {
-    final client = await _getClient();
-
-    try {
-      final result = await OdooSessionManager.callKwWithCompany({
-        'model': 'product.category',
-        'method': 'search_read',
-        'args': [],
-        'kwargs': {
-          // `complete_name` is not stored on every release, so it cannot be
-          // the server-side order.
-          'fields': ['id', 'complete_name'],
-          'limit': 200,
-        },
-      });
-
-      final list = (result as List).cast<Map<String, dynamic>>();
-      final entries = [
-        for (final cat in list)
-          if (cat['id'] is int)
-            MapEntry(cat['id'] as int, cat['complete_name']?.toString() ?? ''),
-      ]..sort((a, b) => a.value.toLowerCase().compareTo(b.value.toLowerCase()));
-      return Map.fromEntries(entries);
-    } catch (e) {
-      return {};
-    }
+    return result as int;
   }
 }

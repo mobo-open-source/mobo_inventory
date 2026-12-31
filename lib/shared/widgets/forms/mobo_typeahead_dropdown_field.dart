@@ -1,16 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:hugeicons/hugeicons.dart';
 import 'package:flutter_typeahead/flutter_typeahead.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../core/const/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
+import 'field_label.dart';
 
-/// Labeled single-select searchable dropdown, built on [TypeAheadField]
-/// (flutter_typeahead) instead of [dropdown_search].
+/// Labelled single-select dropdown that is searched by typing in the field
+/// itself.
 ///
-/// Same field-level look as [MoboSearchDropdownField] (grey fill, no border
-/// when unfocused, primary-coloured border when focused) so it drops in
-/// wherever that widget is used, but the suggestions are searched inline in
-/// the field itself rather than in a separate popup search box.
+/// Looks like `MoboSearchDropdownField`, which has a separate search box in its
+/// popup. [displayText] gives an option's label and [compareFn] decides whether
+/// two options are the same (`==` when null). [onChanged] gets null when the
+/// user clears the field. [searchHint] has no effect; the field shows
+/// [hintText].
 class MoboTypeaheadDropdownField<T> extends StatefulWidget {
   final String label;
   final bool isRequired;
@@ -23,6 +26,12 @@ class MoboTypeaheadDropdownField<T> extends StatefulWidget {
   final bool isLoading;
   final String searchHint;
   final bool Function(T, T)? compareFn;
+
+  /// Draws the field like the `MoboFormField`s of a `MoboFormCard`.
+  ///
+  /// That means a small grey label, a 50px box, an upright hint, and the
+  /// chevron still showing next to the clear button once a value is chosen.
+  final bool compact;
 
   const MoboTypeaheadDropdownField({
     super.key,
@@ -37,6 +46,7 @@ class MoboTypeaheadDropdownField<T> extends StatefulWidget {
     this.isLoading = false,
     this.searchHint = 'Search...',
     this.compareFn,
+    this.compact = false,
   });
 
   @override
@@ -44,17 +54,16 @@ class MoboTypeaheadDropdownField<T> extends StatefulWidget {
       _MoboTypeaheadDropdownFieldState<T>();
 }
 
+/// Keeps the field's text in step with the selected option.
 class _MoboTypeaheadDropdownFieldState<T>
     extends State<MoboTypeaheadDropdownField<T>> {
   late final TextEditingController _controller;
   late final FocusNode _focusNode;
 
-  /// Whether the user has actually typed since the field gained focus, as
-  /// opposed to just tapping in (which leaves the current selection's label
-  /// showing, selected, ready to be overwritten). Suggestions are filtered
-  /// by the field text only once this is true, so tapping in always opens
-  /// on the full list rather than one immediately narrowed to whatever was
-  /// already selected.
+  /// Whether the user has typed since the field gained focus.
+  ///
+  /// Until then the text is only the label of the current selection, so it is
+  /// not used as a query and the field opens on the full list.
   bool _hasTypedSinceFocus = false;
 
   @override
@@ -68,10 +77,10 @@ class _MoboTypeaheadDropdownFieldState<T>
   @override
   void didUpdateWidget(MoboTypeaheadDropdownField<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Keep the field text in sync when the selection changes from outside
-    // (e.g. picking a Transfer Type auto-fills the location fields) without
-    // clobbering whatever the user is currently typing.
-    if (!_focusNode.hasFocus && !_isSame(oldWidget.selectedItem, widget.selectedItem)) {
+    // Follow a selection changed from outside, without overwriting what the
+    // user is typing.
+    if (!_focusNode.hasFocus &&
+        !_isSame(oldWidget.selectedItem, widget.selectedItem)) {
       _controller.text = _labelFor(widget.selectedItem);
     }
   }
@@ -93,17 +102,17 @@ class _MoboTypeaheadDropdownFieldState<T>
 
   String _labelFor(T? item) => item == null ? '' : widget.displayText(item);
 
+  /// On focus, selects the shown label so typing replaces it. On blur, restores
+  /// the label of the current selection.
   void _handleFocusChange() {
+    if (mounted) setState(() {});
     if (_focusNode.hasFocus) {
-      // Entering edit mode: keep the current selection visible rather than
-      // blanking it, and select it all so the first keystroke replaces it.
       _hasTypedSinceFocus = false;
       _controller.selection = TextSelection(
         baseOffset: 0,
         extentOffset: _controller.text.length,
       );
     } else {
-      // Leaving without picking anything: restore the current selection.
       final expected = _labelFor(widget.selectedItem);
       if (_controller.text != expected) {
         _controller.text = expected;
@@ -111,10 +120,8 @@ class _MoboTypeaheadDropdownFieldState<T>
     }
   }
 
+  /// The options matching [search], with the current selection first.
   List<T> _suggestionsFor(String search) {
-    // Until the user actually types, the field is just displaying the
-    // current selection — search against '' so the full list shows instead
-    // of narrowing to whatever's already selected.
     final effective = _hasTypedSinceFocus ? search : '';
     final query = effective.trim().toLowerCase();
     final matches = query.isEmpty
@@ -126,8 +133,6 @@ class _MoboTypeaheadDropdownFieldState<T>
               )
               .toList();
 
-    // The current selection goes to the top, so it is visible the moment the
-    // list opens instead of somewhere the user has to scroll to reach.
     final selected = widget.selectedItem;
     if (selected != null) {
       final index = matches.indexWhere((item) => _isSame(item, selected));
@@ -136,13 +141,11 @@ class _MoboTypeaheadDropdownFieldState<T>
     return matches;
   }
 
+  /// Clears the value and focuses the field, which opens the full list.
+  ///
+  /// Unfocusing here would undo the clear: the blur handler restores the label
+  /// of the selected item, which the parent has not changed yet.
   void _clear() {
-    // Deliberately doesn't unfocus: widget.onChanged(null) only marks the
-    // parent dirty, it doesn't update widget.selectedItem in this frame, so
-    // unfocusing immediately here would hit the blur-restore branch above
-    // while it's still reading the *old* selection and undo the clear.
-    // Staying focused also means the now-empty field immediately shows the
-    // full list to pick a replacement from.
     widget.onChanged(null);
     _controller.clear();
     _focusNode.requestFocus();
@@ -154,14 +157,18 @@ class _MoboTypeaheadDropdownFieldState<T>
     final textColor = widget.isDark ? Colors.white : Colors.black87;
     final hintColor = widget.isDark ? Colors.grey[400]! : Colors.grey[600]!;
     final iconColor = widget.isDark ? Colors.grey[400]! : Colors.grey[600]!;
-    final popupBg =
-        widget.isDark ? AppTheme.darkPopupSurface : Colors.white;
+    final popupBg = widget.isDark ? AppTheme.darkPopupSurface : Colors.white;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildLabel(),
-        const SizedBox(height: 8),
+        if (widget.compact) ...[
+          FieldLabel(widget.label, isRequired: widget.isRequired),
+          const SizedBox(height: 10),
+        ] else ...[
+          _buildLabel(),
+          const SizedBox(height: 8),
+        ],
         TypeAheadField<T>(
           controller: _controller,
           focusNode: _focusNode,
@@ -176,12 +183,41 @@ class _MoboTypeaheadDropdownFieldState<T>
             return ValueListenableBuilder<TextEditingValue>(
               valueListenable: controller,
               builder: (context, value, _) {
+                if (widget.compact) {
+                  return TextField(
+                    controller: controller,
+                    focusNode: focusNode,
+                    enabled: !widget.isLoading,
+                    onChanged: (_) => _hasTypedSinceFocus = true,
+                    cursorColor: primaryColor,
+                    style: AppTheme.fieldValueStyle(widget.isDark),
+                    decoration: AppTheme.fieldDecoration(
+                      widget.isDark,
+                      hintText: widget.isLoading
+                          ? 'Loading...'
+                          : widget.hintText,
+                      prefixIcon: widget.isLoading ? _buildSpinner() : null,
+                      suffixIcon: widget.isLoading
+                          ? null
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (value.text.isNotEmpty)
+                                  _buildClearButton(
+                                    AppTheme.fieldIconColor(widget.isDark),
+                                  ),
+                                _buildChevronButton(),
+                              ],
+                            ),
+                    ),
+                  );
+                }
                 return TextField(
                   controller: controller,
                   focusNode: focusNode,
                   enabled: !widget.isLoading,
                   onChanged: (_) => _hasTypedSinceFocus = true,
-                  // §7 selected item: w600 at 16.
+                  textAlignVertical: TextAlignVertical.center,
                   style: GoogleFonts.manrope(
                     fontSize: 16,
                     fontWeight: FontWeight.w600,
@@ -189,9 +225,15 @@ class _MoboTypeaheadDropdownFieldState<T>
                   ),
                   decoration: InputDecoration(
                     isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 14,
+                    // A 24px text line plus 16px above and below makes the
+                    // field 56px tall. Pinning the height with `constraints`
+                    // instead puts the text 4px off centre. The outline adds
+                    // 4px on the left, so 14 lines the text up with the plain
+                    // text fields.
+                    contentPadding: const EdgeInsets.fromLTRB(14, 16, 16, 16),
+                    suffixIconConstraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
                     ),
                     filled: true,
                     fillColor: bgColor,
@@ -202,33 +244,19 @@ class _MoboTypeaheadDropdownFieldState<T>
                       color: hintColor,
                       fontStyle: FontStyle.italic,
                     ),
-                    prefixIcon: widget.isLoading
-                        ? Padding(
-                            padding: const EdgeInsets.all(14),
-                            child: SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: primaryColor,
-                              ),
-                            ),
-                          )
-                        : null,
-                    suffixIcon: (!widget.isLoading && value.text.isNotEmpty)
-                        ? IconButton(
-                            icon: Icon(Icons.close_rounded, size: 18, color: iconColor),
-                            tooltip: 'Clear',
-                            onPressed: _clear,
-                          )
-                        : null,
+                    prefixIcon: widget.isLoading ? _buildSpinner() : null,
+                    suffixIcon: widget.isLoading
+                        ? null
+                        : value.text.isNotEmpty
+                        ? _buildClearButton(iconColor)
+                        : _buildChevronButton(),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
+                      borderSide: AppTheme.restingBorderSide(widget.isDark),
                     ),
                     enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
+                      borderSide: AppTheme.restingBorderSide(widget.isDark),
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
@@ -236,7 +264,7 @@ class _MoboTypeaheadDropdownFieldState<T>
                     ),
                     disabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
+                      borderSide: AppTheme.restingBorderSide(widget.isDark),
                     ),
                   ),
                 );
@@ -257,13 +285,10 @@ class _MoboTypeaheadDropdownFieldState<T>
             return Container(
               color: isSelected
                   ? (widget.isDark
-                      ? Colors.white.withValues(alpha: 0.07)
-                      : Colors.grey[100])
+                        ? Colors.white.withValues(alpha: 0.07)
+                        : Colors.grey[100])
                   : Colors.transparent,
-              padding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 14,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
               child: Row(
                 children: [
                   Expanded(
@@ -271,8 +296,9 @@ class _MoboTypeaheadDropdownFieldState<T>
                       widget.displayText(item),
                       style: GoogleFonts.manrope(
                         fontSize: 14,
-                        fontWeight:
-                            isSelected ? FontWeight.w600 : FontWeight.w400,
+                        fontWeight: isSelected
+                            ? FontWeight.w600
+                            : FontWeight.w400,
                         color: isSelected
                             ? primaryColor
                             : (widget.isDark ? Colors.white : Colors.black87),
@@ -302,6 +328,38 @@ class _MoboTypeaheadDropdownFieldState<T>
       ],
     );
   }
+
+  Widget _buildSpinner() => Padding(
+    padding: const EdgeInsets.all(14),
+    child: SizedBox(
+      width: 16,
+      height: 16,
+      child: CircularProgressIndicator(strokeWidth: 2, color: primaryColor),
+    ),
+  );
+
+  Widget _buildClearButton(Color color) => IconButton(
+    icon: Icon(Icons.close_rounded, size: 18, color: color),
+    tooltip: 'Clear',
+    onPressed: _clear,
+  );
+
+  /// The chevron, turned up while the list is open; it opens and closes the
+  /// list.
+  Widget _buildChevronButton() => IconButton(
+    tooltip: 'Open',
+    onPressed: () =>
+        _focusNode.hasFocus ? _focusNode.unfocus() : _focusNode.requestFocus(),
+    icon: AnimatedRotation(
+      turns: _focusNode.hasFocus ? 0.5 : 0,
+      duration: const Duration(milliseconds: 200),
+      child: Icon(
+        HugeIcons.strokeRoundedArrowDown01,
+        size: 22,
+        color: AppTheme.fieldIconColor(widget.isDark),
+      ),
+    ),
+  );
 
   Widget _buildLabel() {
     return Text.rich(

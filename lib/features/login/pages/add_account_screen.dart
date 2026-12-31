@@ -12,7 +12,8 @@ import '../../../core/exceptions/odoo_error_mapper.dart';
 import 'login_layout.dart'
     show LoginLayout, LoginTextField, LoginButton, LoginErrorDisplay;
 
-/// Screen for adding a secondary Odoo account to the current server.
+/// Screen for adding another account on the active account's server and
+/// database.
 class AddAccountScreen extends StatefulWidget {
   const AddAccountScreen({super.key});
 
@@ -20,6 +21,7 @@ class AddAccountScreen extends StatefulWidget {
   State<AddAccountScreen> createState() => _AddAccountScreenState();
 }
 
+/// Collects the credentials and switches to the added account.
 class _AddAccountScreenState extends State<AddAccountScreen> {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
@@ -50,6 +52,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     });
   }
 
+  /// Takes the server and database from the active account.
   void _loadCurrentSessionInfo() {
     final sessionService = SessionService.instance;
     final currentSession = sessionService.currentSession;
@@ -71,6 +74,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     super.dispose();
   }
 
+  /// Signs the typed account in, saves it and makes it the active one.
   Future<void> _addAccount() async {
     if (_serverUrl == null || _database == null) {
       setState(() {

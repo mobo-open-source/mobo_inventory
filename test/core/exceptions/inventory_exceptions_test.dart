@@ -22,10 +22,7 @@ void main() {
       expect(e.message, 'Timeout');
       expect(e.code, 'TIMEOUT');
       expect(e.details, containsPair('retryAfter', 3));
-      expect(
-        e.toString(),
-        'NetworkException(connectionTimeout): Timeout',
-      );
+      expect(e.toString(), 'NetworkException(connectionTimeout): Timeout');
     });
   });
 
@@ -64,10 +61,7 @@ void main() {
       final e = OdooApiException('Not Found', 404, endpoint: '/api/products');
       expect(e.statusCode, 404);
       expect(e.endpoint, '/api/products');
-      expect(
-        e.toString(),
-        'OdooApiException(404 - /api/products): Not Found',
-      );
+      expect(e.toString(), 'OdooApiException(404 - /api/products): Not Found');
     });
 
     test('without endpoint', () {
@@ -78,7 +72,10 @@ void main() {
 
   group('BusinessRuleException', () {
     test('toString includes rule', () {
-      final e = BusinessRuleException('Cannot transfer to same location', 'different_source_dest');
+      final e = BusinessRuleException(
+        'Cannot transfer to same location',
+        'different_source_dest',
+      );
       expect(e.rule, 'different_source_dest');
       expect(
         e.toString(),
@@ -97,17 +94,27 @@ void main() {
 
   group('DataNotFoundException', () {
     test('with resourceId', () {
-      final e = DataNotFoundException('Product not found', 'product', resourceId: 42);
+      final e = DataNotFoundException(
+        'Product not found',
+        'product',
+        resourceId: 42,
+      );
       expect(e.resourceType, 'product');
       expect(e.resourceId, 42);
-      expect(e.toString(), 'DataNotFoundException(product #42): Product not found');
+      expect(
+        e.toString(),
+        'DataNotFoundException(product #42): Product not found',
+      );
     });
 
     test('without resourceId', () {
       final e = DataNotFoundException('Picking not found', 'stock.picking');
       expect(e.resourceType, 'stock.picking');
       expect(e.resourceId, isNull);
-      expect(e.toString(), 'DataNotFoundException(stock.picking): Picking not found');
+      expect(
+        e.toString(),
+        'DataNotFoundException(stock.picking): Picking not found',
+      );
     });
   });
 }

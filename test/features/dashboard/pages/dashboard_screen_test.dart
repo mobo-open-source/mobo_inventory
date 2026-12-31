@@ -201,9 +201,8 @@ void main() {
     expect(find.text('Internal Transfers'), findsOneWidget);
   });
 
-  testWidgets('landscape phone: compact stat tiles, no overflow', (
-    tester,
-  ) async {
+  testWidgets('landscape phone: overview cards lay out without '
+      'overflow', (tester) async {
     tester.view.physicalSize = const Size(2400, 1080);
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.reset);
@@ -212,7 +211,10 @@ void main() {
     await tester.pump();
 
     final tile = find.byType(DashboardStatCard).first;
-    expect(tester.getSize(tile).height, 150);
+    expect(
+      tester.getSize(tile).height,
+      greaterThanOrEqualTo(DashboardStatCard.minHeight),
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -269,16 +271,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // The grid is built lazily: scroll the lower cards into view.
-      await tester.scrollUntilVisible(
-        find.text(card.key),
-        200,
-        scrollable: find
-            .byWidgetPredicate(
-              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
-            )
-            .first,
-      );
+      // The overview row scrolls sideways: bring the later cards into view.
       await tester.ensureVisible(find.text(card.key));
       await tester.pumpAndSettle();
       await tester.tap(find.text(card.key));
@@ -315,11 +308,8 @@ void main() {
     expect(dashboard.refreshCalls, 2);
   });
 
-  testWidgets('an odd number of cards: the last one spans the row, no gap '
-      'beside it', (tester) async {
-    tester.view.physicalSize = const Size(1200, 4800);
-    tester.view.devicePixelRatio = 3;
-    addTearDown(tester.view.reset);
+  testWidgets('the overview is cards two to a row, as on the Sales and '
+      'Manufacturing dashboards, flush with the heading', (tester) async {
     // The test font makes every glyph a full em wide, so the other sections'
     // headings report overflows a real font does not have.
     final onError = FlutterError.onError;
@@ -329,8 +319,6 @@ void main() {
     };
     addTearDown(() => FlutterError.onError = onError);
 
-    // Warehouses, Locations, Delivery, Receipts, Internal, PoS and Manufacturing:
-    // seven cards in two columns leave Manufacturing Orders alone in its row.
     await tester.pumpWidget(
       _app(_FakeDashboardProvider(_stats(showPosOrders: true))),
     );
@@ -342,13 +330,19 @@ void main() {
         matching: find.byType(DashboardStatCard),
       ),
     );
-    final internal = cardOf('Internal Transfers');
-    final manufacturing = cardOf('Manufacturing Orders');
+    final heading = tester.getRect(find.text('Business Overview'));
+    final warehouses = cardOf('Total Warehouses');
+    final locations = cardOf('Locations');
+    final deliveries = cardOf('Delivery Orders');
 
-    expect(manufacturing.width, closeTo(internal.width * 2 + 12, 0.01));
-    expect(manufacturing.left, internal.left);
-    // Still the height of its neighbours, directly under their row.
-    expect(manufacturing.height, closeTo(internal.height, 0.01));
-    expect(manufacturing.top, closeTo(internal.bottom + 12, 0.01));
+    expect(warehouses.left, heading.left);
+    expect(warehouses.top, heading.bottom + 12);
+    // Two to a row, 16 apart, of equal size.
+    expect(locations.top, warehouses.top);
+    expect(locations.left, warehouses.right + DashboardStatCard.gap);
+    expect(locations.size, warehouses.size);
+    // The third starts the next row.
+    expect(deliveries.left, warehouses.left);
+    expect(deliveries.top, warehouses.bottom + DashboardStatCard.gap);
   });
 }

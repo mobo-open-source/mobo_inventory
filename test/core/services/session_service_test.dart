@@ -3,11 +3,9 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:mobo_inv_app/core/services/session_service.dart';
 import 'package:mobo_inv_app/core/services/secure_storage_service.dart';
 import 'package:mobo_inv_app/core/services/odoo_session_manager.dart';
-import 'package:mobo_inv_app/core/models/appsession.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -128,8 +126,8 @@ void main() {
       await sessionService.initialize();
     });
 
-    Map<String, dynamic> stored(String userId) => sessionService.storedAccounts
-        .firstWhere((a) => a['userId'] == userId);
+    Map<String, dynamic> stored(String userId) =>
+        sessionService.storedAccounts.firstWhere((a) => a['userId'] == userId);
 
     test('renames only the account the session belongs to', () async {
       await sessionService.updateStoredAccountProfile(

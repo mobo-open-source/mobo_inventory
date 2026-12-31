@@ -4,9 +4,8 @@ import '../../../core/theme/app_theme.dart';
 
 /// The "nothing here" card of a dashboard section.
 ///
-/// Built like the section's own tiles — a tinted icon circle, a title and a
-/// line of detail — and always the full width of the section, so a section
-/// looks the same with or without data instead of shrinking to its text.
+/// Has the look and full width of the section's own tiles, so a section keeps
+/// its shape without data.
 class DashboardEmptyCard extends StatelessWidget {
   final IconData icon;
   final String title;

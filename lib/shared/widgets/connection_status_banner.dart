@@ -16,10 +16,10 @@ class ConnectionStatusBanner extends StatefulWidget
   Size get preferredSize => const Size.fromHeight(22);
 
   @override
-  State<ConnectionStatusBanner> createState() =>
-      _ConnectionStatusBannerState();
+  State<ConnectionStatusBanner> createState() => _ConnectionStatusBannerState();
 }
 
+/// Follows [ConnectivityService] and rebuilds when the connection changes.
 class _ConnectionStatusBannerState extends State<ConnectionStatusBanner> {
   bool _isOnline = true;
   StreamSubscription<bool>? _sub;

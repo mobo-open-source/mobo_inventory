@@ -1,6 +1,12 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 
+/// Full-page message for an error text that may mean a missing Odoo module.
+///
+/// An [errorMessage] containing "Missing Module", "Required App" or "not
+/// installed" is titled "Module Not Installed" and drawn in orange. Any other
+/// text is shown as a general error in red. [onRetry] and [onContactAdmin] each
+/// show a button when set.
 class ModuleMissingError extends StatelessWidget {
   final String errorMessage;
   final VoidCallback? onRetry;
@@ -20,7 +26,6 @@ class ModuleMissingError extends StatelessWidget {
         errorMessage.contains('Missing Module') ||
         errorMessage.contains('Required App') ||
         errorMessage.contains('not installed');
-    // §20: orange for a missing module, the same skeleton in red otherwise.
     final semanticColor = isMissingModule
         ? StatusColors.orange
         : StatusColors.red;
@@ -31,7 +36,6 @@ class ModuleMissingError extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-
             TweenAnimationBuilder<double>(
               tween: Tween(begin: 0.0, end: 1.0),
               duration: const Duration(milliseconds: 600),
@@ -88,7 +92,7 @@ class ModuleMissingError extends StatelessWidget {
               child: Text(
                 errorMessage,
                 style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurface.withOpacity(0.8),
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.8),
                   height: 1.5,
                 ),
                 textAlign: TextAlign.center,
@@ -135,7 +139,7 @@ class ModuleMissingError extends StatelessWidget {
               Text(
                 'Your administrator needs to install the required Odoo app/module on the server.',
                 style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurface.withOpacity(0.6),
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
                   fontStyle: FontStyle.italic,
                 ),
                 textAlign: TextAlign.center,

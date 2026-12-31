@@ -1,5 +1,6 @@
 import '../../../core/utils/odoo_value.dart';
 
+/// An Odoo stock location (`stock.location`).
 class StockLocation {
   final int id;
   final String name;
@@ -17,6 +18,9 @@ class StockLocation {
     this.parentName,
   });
 
+  /// Reads a `search_read` row or a [toJson] map.
+  ///
+  /// The parent may come as an `[id, name]` pair or as a map.
   factory StockLocation.fromJson(Map<String, dynamic> json) {
     int? parentId;
     String? parentName;
@@ -39,6 +43,7 @@ class StockLocation {
     );
   }
 
+  /// The map stored in the cache, in the shape [StockLocation.fromJson] reads.
   Map<String, dynamic> toJson() {
     return {
       'id': id,

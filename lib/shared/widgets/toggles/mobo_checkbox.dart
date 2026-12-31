@@ -1,6 +1,11 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 
+/// Rounded-square checkbox in the brand colour, filled with a white check when
+/// [value] is true.
+///
+/// A null [onChanged] disables taps but keeps the look, so a locked-on option
+/// (such as the active company) still reads as ticked.
 class MoboCheckbox extends StatefulWidget {
   final bool value;
   final ValueChanged<bool>? onChanged;
@@ -12,19 +17,20 @@ class MoboCheckbox extends StatefulWidget {
     required this.value,
     required this.onChanged,
     this.size = 22,
-    this.radius = AppRadius.xs,
+    this.radius = AppRadius.chip,
   });
 
   @override
   State<MoboCheckbox> createState() => _MoboCheckboxState();
 }
 
+/// Tracks the mouse, which tints an unticked box while over it.
 class _MoboCheckboxState extends State<MoboCheckbox> {
   bool _hovering = false;
 
   @override
   Widget build(BuildContext context) {
-    final primary = AppTheme.primaryColor;
+    const primary = AppTheme.primaryColor;
     final isDisabled = widget.onChanged == null;
 
     return MouseRegion(
@@ -39,15 +45,19 @@ class _MoboCheckboxState extends State<MoboCheckbox> {
           height: widget.size,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(widget.radius),
-            // §7 square checkbox: 1.5px primary border, primary fill when
-            // checked.
-            border: Border.all(color: primary, width: 1.5),
+            border: Border.all(color: primary, width: 2),
             color: widget.value
                 ? primary
-                : (_hovering ? primary.withOpacity(0.10) : Colors.transparent),
+                : (_hovering
+                      ? primary.withValues(alpha: 0.10)
+                      : Colors.transparent),
           ),
           child: widget.value
-              ? const Icon(Icons.check_rounded, size: 14, color: Colors.white)
+              ? Icon(
+                  Icons.check_rounded,
+                  size: widget.size * 0.75,
+                  color: Colors.white,
+                )
               : null,
         ),
       ),

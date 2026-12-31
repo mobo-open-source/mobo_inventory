@@ -14,20 +14,30 @@ import 'core/theme/theme_provider.dart';
 import 'core/theme/app_theme.dart';
 import 'core/services/session_service.dart';
 import 'core/services/access_rights_service.dart';
+import 'core/services/device_user_agent.dart';
 import 'core/services/session_expiry_handler.dart';
 import 'shared/widgets/connectivity_listener_widget.dart';
 import 'core/routing/app_router.dart';
 import 'app/account_change_listener.dart';
 
-/// Shared handle on the root navigator so services with no BuildContext of
-/// their own (e.g. ReviewService) can still reach one.
+/// Key of the root navigator, for services that have no [BuildContext] of their
+/// own, such as `ReviewService`.
 final GlobalKey<NavigatorState> navigatorKey = AppRouter.rootNavigatorKey;
+
+/// Shows snack bars from code that has no [BuildContext] of its own.
 final GlobalKey<ScaffoldMessengerState> scaffoldMessengerKey =
     GlobalKey<ScaffoldMessengerState>();
-  final RouteObserver<ModalRoute<void>> routeObserver =
+
+/// Notifies subscribers when a route covers or uncovers them.
+final RouteObserver<ModalRoute<void>> routeObserver =
     RouteObserver<ModalRoute<void>>();
 
-void main() {
+/// Prepares the user agent and the session-expiry handler, then runs the app
+/// with its app-wide providers.
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Before the first request, so Odoo's Devices list names this phone.
+  await DeviceUserAgent.init();
   SessionExpiryHandler.init();
   runApp(
     MultiProvider(
@@ -48,15 +58,15 @@ void main() {
         ChangeNotifierProvider(create: (_) => LastOpenedProvider()),
         ChangeNotifierProvider<SessionService>.value(
           value: SessionService.instance,
-        )
-
+        ),
       ],
       child: const MyApp(),
     ),
   );
 }
 
-/// The root widget of the application, responsible for configuring the theme, routing, and global connectivity monitoring.
+/// Root widget: theme, routing, connectivity monitoring and the reset of
+/// account data when the signed-in account changes.
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
 

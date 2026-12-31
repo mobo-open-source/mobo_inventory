@@ -3,6 +3,14 @@ import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
 import '../../../core/theme/app_theme.dart';
 
+/// Full-screen image viewer with pinch and double-tap zoom.
+///
+/// The bar shows [imageName], with [title] under it when both are set and
+/// differ, or [title] alone when there is no name. Data that cannot be decoded
+/// shows an error icon.
+///
+/// `shared/widgets/full_image_screen.dart` has a simpler widget of the same
+/// name, which the app's router opens.
 class FullImageScreen extends StatefulWidget {
   final Uint8List imageBytes;
   final String? title;
@@ -19,9 +27,13 @@ class FullImageScreen extends StatefulWidget {
   State<FullImageScreen> createState() => _FullImageScreenState();
 }
 
+/// Handles the double-tap zoom.
 class _FullImageScreenState extends State<FullImageScreen> {
   final TransformationController _transformationController =
       TransformationController();
+
+  /// Where the last double tap landed, which `onDoubleTap` itself does not
+  /// tell.
   TapDownDetails? _doubleTapDetails;
   static const double _zoomScale = 2.5;
 
@@ -31,6 +43,7 @@ class _FullImageScreenState extends State<FullImageScreen> {
     super.dispose();
   }
 
+  /// Zooms in around the tapped point, or back out when already zoomed.
   void _handleDoubleTap() {
     final matrix = _transformationController.value;
     if (matrix != Matrix4.identity()) {
@@ -93,7 +106,7 @@ class _FullImageScreenState extends State<FullImageScreen> {
           ),
         ),
         backgroundColor: isDark ? Colors.grey[900] : Colors.grey[50],
-        foregroundColor: isDark ? Colors.white : Theme.of(context).primaryColor,
+        foregroundColor: Theme.of(context).primaryColor,
         elevation: 0,
       ),
       body: LayoutBuilder(

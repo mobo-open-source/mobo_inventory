@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_theme.dart';
 
-/// A labeled dropdown field matching the mobo design system, built on top
-/// of [DropdownButtonFormField].
+/// Labelled dropdown in the app's field style, built on
+/// [DropdownButtonFormField].
+///
+/// It suits short, fixed lists; `CustomGenericDropdownField` can search.
 class CustomDropdown<T> extends StatelessWidget {
   final T? value;
   final String? labelText;
@@ -46,11 +48,15 @@ class CustomDropdown<T> extends StatelessWidget {
         ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
-          borderSide: BorderSide.none,
+          borderSide: AppTheme.restingBorderSide(isDark),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
-          borderSide: BorderSide.none,
+          borderSide: AppTheme.restingBorderSide(isDark),
+        ),
+        disabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          borderSide: AppTheme.restingBorderSide(isDark),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),

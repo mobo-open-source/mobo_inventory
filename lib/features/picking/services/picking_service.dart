@@ -1,116 +1,68 @@
-import 'dart:convert';
-import 'package:odoo_rpc/odoo_rpc.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../../../core/odoo/odoo_datetime.dart';
+import '../../../core/odoo/odoo_read_group.dart';
+import '../../../core/services/list_cache.dart';
 import '../../../core/services/odoo_session_manager.dart';
 import '../models/picking_model.dart';
-import '../../../core/odoo/odoo_read_group.dart';
 
+/// Reads `stock.picking` lists, counts and groups from Odoo, and keeps an
+/// offline copy of them.
 class PickingService {
-  PickingService({this.posOrders = false});
+  PickingService({this.posOrders = false, this.internalTransfers = false});
 
-  /// Lists only Point of Sale's pickings (the PoS Orders card's list)
-  /// instead of leaving them out of an outgoing list.
+  /// Whether to list only Point of Sale's pickings, which an outgoing list
+  /// otherwise leaves out.
   final bool posOrders;
 
-  static String _getCacheKey(String pickingTypeCode) =>
-      'picking_${pickingTypeCode}_data';
-  static String _getGroupCacheKey(String pickingTypeCode, String groupBy) =>
-      'picking_${pickingTypeCode}_group_$groupBy';
+  /// Whether to list only the types in [internalTransferTypeIds].
+  final bool internalTransfers;
 
-  Future<List<Picking>> loadCachedPickings(String pickingTypeCode) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final cached = prefs.getString(_getCacheKey(pickingTypeCode));
-      if (cached != null && cached.isNotEmpty) {
-        final List<dynamic> data = jsonDecode(cached);
-        return data
-            .map((e) => Picking.fromJson(e as Map<String, dynamic>))
-            .toList();
-      }
-    } catch (e) {}
-    return [];
+  /// Returns the pickings stored by [cachePickings], or an empty list.
+  Future<List<Picking>> loadCachedPickings(String cacheName) async {
+    final rows = await ListCache.read('pickings/$cacheName');
+    if (rows is! List) return [];
+    return rows
+        .map((row) => Picking.fromJson(Map<String, dynamic>.from(row as Map)))
+        .toList();
   }
 
-  Future<void> cachePickings(
-    String pickingTypeCode,
-    List<Picking> pickings,
-  ) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final data = pickings.map((p) => p.toJson()).toList();
-      await prefs.setString(_getCacheKey(pickingTypeCode), jsonEncode(data));
-    } catch (e) {}
-  }
+  /// Stores [pickings] on the device under [cacheName].
+  Future<void> cachePickings(String cacheName, List<Picking> pickings) =>
+      ListCache.write(
+        'pickings/$cacheName',
+        pickings.map((p) => p.toJson()).toList(),
+      );
 
+  /// Returns the group counts stored by [cacheGroupSummary], or an empty map.
   Future<Map<String, int>> loadCachedGroupSummary(
-    String pickingTypeCode,
+    String cacheName,
     String groupBy,
   ) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final cached = prefs.getString(
-        _getGroupCacheKey(pickingTypeCode, groupBy),
-      );
-      if (cached != null && cached.isNotEmpty) {
-        final Map<String, dynamic> data = jsonDecode(cached);
-        return data.map((key, value) => MapEntry(key, value as int));
-      }
-    } catch (e) {}
-    return {};
+    final counts = await ListCache.read('picking_groups/$cacheName/$groupBy');
+    return counts is Map ? Map<String, int>.from(counts) : {};
   }
 
+  /// Stores the number of pickings in each group of [groupBy].
   Future<void> cacheGroupSummary(
-    String pickingTypeCode,
+    String cacheName,
     String groupBy,
     Map<String, int> summary,
-  ) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        _getGroupCacheKey(pickingTypeCode, groupBy),
-        jsonEncode(summary),
-      );
-    } catch (e) {}
-  }
+  ) => ListCache.write('picking_groups/$cacheName/$groupBy', summary);
 
-  Future<void> clearCache(String pickingTypeCode) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_getCacheKey(pickingTypeCode));
-
-      final keys = prefs.getKeys();
-      for (final key in keys) {
-        if (key.startsWith('picking_${pickingTypeCode}_group_')) {
-          await prefs.remove(key);
-        }
-      }
-    } catch (e) {}
-  }
-
-  Future<OdooClient?> _getClient() async {
-    try {
-      return await OdooSessionManager.getClientEnsured();
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// What Odoo's Inventory Overview counts as "To Process" for an operation
-  /// type (`stock.picking.type.count_picking_ready`): its pickings that are
-  /// Ready (`assigned`) — neither draft nor still waiting.
+  /// The states Odoo's Inventory Overview counts as "To Process"
+  /// (`stock.picking.type.count_picking_ready`): only Ready pickings.
   ///
-  /// The dashboard's Receipts, Delivery Orders and Internal Transfers counts
-  /// and the lists those cards open both filter by these states, so a card's
-  /// number is always the total of the list it opens.
+  /// The dashboard's cards and the lists they open both filter by these, so a
+  /// card's number is always the total of its list.
   static const List<String> toProcessStates = ['assigned'];
 
-  /// The Point of Sale operation types: each warehouse's `pos_type_id`
-  /// ("PoS Orders"), added by Odoo's `pos_stock` module (`point_of_sale`
-  /// before Odoo 20). Their pickings are outgoing too, but Odoo's Inventory
-  /// Overview counts them on a PoS Orders card of their own, not under
-  /// Delivery Orders.
+  /// Looks up the Point of Sale operation types, each warehouse's
+  /// `pos_type_id`.
   ///
-  /// Empty without Point of Sale, or when warehouses can't be read.
+  /// The field comes from Odoo's `pos_stock` module (`point_of_sale` before
+  /// Odoo 20). These pickings are outgoing too, but Odoo counts them on a PoS
+  /// Orders card of their own and not under Delivery Orders.
+  ///
+  /// Empty without Point of Sale, or when warehouses cannot be read.
   static Future<List<int>> posPickingTypeIds() async {
     try {
       final fields = await OdooSessionManager.callKwWithCompany({
@@ -148,11 +100,62 @@ class PickingService {
     }
   }
 
+  /// Looks up the operation types Odoo shows as "Internal Transfers": each
+  /// warehouse's own internal type (`int_type_id`).
+  ///
+  /// Other internal types (Resupply Subcontractor, and Pick, Pack and Storage
+  /// in multi-step routes) have cards of their own in Odoo and are left out, as
+  /// are archived types.
+  ///
+  /// Null when they cannot be read, so the list falls back to every internal
+  /// type.
+  static Future<List<int>?> internalTransferTypeIds() async {
+    try {
+      final rows = await OdooSessionManager.callKwWithCompany({
+        'model': 'stock.warehouse',
+        'method': 'search_read',
+        'args': [
+          [
+            ['int_type_id', '!=', false],
+          ],
+        ],
+        'kwargs': {
+          'fields': ['int_type_id'],
+        },
+      });
+      if (rows is! List) return null;
+      final ids = {
+        for (final row in rows)
+          if (row is Map && row['int_type_id'] is List)
+            (row['int_type_id'] as List).first as int,
+      }.toList();
+      if (ids.isEmpty) return const [];
+
+      final active = await OdooSessionManager.callKwWithCompany({
+        'model': 'stock.picking.type',
+        'method': 'search',
+        'args': [
+          [
+            ['id', 'in', ids],
+          ],
+        ],
+        'kwargs': {},
+      });
+      if (active is! List) return null;
+      return active.whereType<int>().toList();
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// [posPickingTypeIds], looked up once per service (one per list).
   Future<List<int>>? _posTypeIds;
 
-  /// The operation types a list of [pickingTypeCode] leaves out: Delivery
-  /// Orders shows no PoS orders, as Odoo counts those apart.
+  /// [internalTransferTypeIds], looked up once per service (one per list).
+  Future<List<int>?>? _internalTypeIds;
+
+  /// Returns the operation types a list of [pickingTypeCode] leaves out: the
+  /// Point of Sale ones for an outgoing list.
   Future<List<int>> _excludedTypeIds(String pickingTypeCode) {
     if (posOrders || pickingTypeCode != 'outgoing') {
       return Future.value(const []);
@@ -160,19 +163,21 @@ class PickingService {
     return _posTypeIds ??= posPickingTypeIds();
   }
 
-  /// The operation types a PoS Orders list is limited to; null (no limit)
-  /// for any other list.
+  /// Returns the operation types a PoS Orders or Internal Transfers list is
+  /// limited to, or null for a list without such a limit.
   Future<List<int>?> _onlyTypeIds() async {
-    if (!posOrders) return null;
-    return _posTypeIds ??= posPickingTypeIds();
+    if (posOrders) return _posTypeIds ??= posPickingTypeIds();
+    if (internalTransfers) {
+      return _internalTypeIds ??= internalTransferTypeIds();
+    }
+    return null;
   }
 
-  /// The `stock.picking` domain for one operation type and the list
-  /// filters. Shared by the lists below and the dashboard's counts.
+  /// Builds the `stock.picking` domain for one operation type and the list
+  /// filters. The lists and the dashboard's counts share it.
   ///
-  /// [pickingTypeIds] narrows it to those operation types (the PoS Orders
-  /// card); [excludedPickingTypeIds] leaves those out (Delivery Orders
-  /// without the PoS ones).
+  /// [pickingTypeIds] limits it to those operation types, and
+  /// [excludedPickingTypeIds] leaves those out.
   static List<dynamic> buildDomain({
     required String pickingTypeCode,
     String? searchQuery,
@@ -205,12 +210,9 @@ class PickingService {
       }
     }
 
-    if (startDate != null) {
-      domain.add(['scheduled_date', '>=', startDate.toIso8601String()]);
-    }
-    if (endDate != null) {
-      domain.add(['scheduled_date', '<=', endDate.toIso8601String()]);
-    }
+    domain.addAll(
+      odooDayRangeDomain('scheduled_date', start: startDate, end: endDate),
+    );
 
     if (searchQuery != null && searchQuery.isNotEmpty) {
       domain.add('|');
@@ -223,6 +225,10 @@ class PickingService {
     return domain;
   }
 
+  /// Fetches one page of the pickings that match the filters.
+  ///
+  /// A [domainOverride], such as a group's domain from [fetchGroupSummary],
+  /// replaces them all. Returns an empty list when there is no usable client.
   Future<List<Picking>> fetchPickings({
     required String pickingTypeCode,
     String? searchQuery,
@@ -231,12 +237,8 @@ class PickingService {
     DateTime? endDate,
     int limit = 20,
     int offset = 0,
-    // A group's own domain from [fetchGroupSummary]; replaces the filters.
     List<dynamic>? domainOverride,
   }) async {
-    final client = await _getClient();
-    if (client == null) return [];
-
     final domain =
         domainOverride ??
         buildDomain(
@@ -249,35 +251,33 @@ class PickingService {
           excludedPickingTypeIds: await _excludedTypeIds(pickingTypeCode),
         );
 
-    try {
-      final result = await OdooSessionManager.callKwWithCompany({
-        'model': 'stock.picking',
-        'method': 'search_read',
-        'args': [domain],
-        'kwargs': {
-          'fields': [
-            'id',
-            'name',
-            'state',
-            'origin',
-            'partner_id',
-            'picking_type_id',
-            'picking_type_code',
-            'scheduled_date',
-          ],
-          'limit': limit,
-          'offset': offset,
-          'order': 'scheduled_date desc',
-        },
-      });
+    final result = await OdooSessionManager.callKwWithCompany({
+      'model': 'stock.picking',
+      'method': 'search_read',
+      'args': [domain],
+      'kwargs': {
+        'fields': [
+          'id',
+          'name',
+          'state',
+          'origin',
+          'partner_id',
+          'picking_type_id',
+          'picking_type_code',
+          'scheduled_date',
+        ],
+        'limit': limit,
+        'offset': offset,
+        'order': 'scheduled_date desc',
+      },
+    });
 
-      final list = (result as List).cast<Map<String, dynamic>>();
-      return list.map((e) => Picking.fromJson(e)).toList();
-    } catch (e) {
-      rethrow;
-    }
+    final list = (result as List).cast<Map<String, dynamic>>();
+    return list.map((e) => Picking.fromJson(e)).toList();
   }
 
+  /// Counts the pickings that match the filters, or returns 0 when there is no
+  /// usable client.
   Future<int> getPickingCount({
     required String pickingTypeCode,
     String? searchQuery,
@@ -285,9 +285,6 @@ class PickingService {
     DateTime? startDate,
     DateTime? endDate,
   }) async {
-    final client = await _getClient();
-    if (client == null) return 0;
-
     final domain = buildDomain(
       pickingTypeCode: pickingTypeCode,
       searchQuery: searchQuery,
@@ -298,19 +295,19 @@ class PickingService {
       excludedPickingTypeIds: await _excludedTypeIds(pickingTypeCode),
     );
 
-    try {
-      final result = await OdooSessionManager.callKwWithCompany({
-        'model': 'stock.picking',
-        'method': 'search_count',
-        'args': [domain],
-        'kwargs': {},
-      });
-      return result as int;
-    } catch (e) {
-      rethrow;
-    }
+    final result = await OdooSessionManager.callKwWithCompany({
+      'model': 'stock.picking',
+      'method': 'search_count',
+      'args': [domain],
+      'kwargs': {},
+    });
+    return result as int;
   }
 
+  /// Counts the matching pickings per group of [groupByField], by group label.
+  ///
+  /// [domainsOut] is filled with each group's Odoo domain, under the same
+  /// labels. Returns an empty map when the request fails.
   Future<Map<String, int>> fetchGroupSummary({
     required String pickingTypeCode,
     required String groupByField,
@@ -318,12 +315,8 @@ class PickingService {
     List<String>? states,
     DateTime? startDate,
     DateTime? endDate,
-    // Filled with each group's Odoo domain, keyed like the returned map.
     Map<String, List<dynamic>>? domainsOut,
   }) async {
-    final client = await _getClient();
-    if (client == null) return {};
-
     final domain = buildDomain(
       pickingTypeCode: pickingTypeCode,
       searchQuery: searchQuery,
@@ -334,35 +327,32 @@ class PickingService {
       excludedPickingTypeIds: await _excludedTypeIds(pickingTypeCode),
     );
 
-    try {
-      final result = await OdooReadGroup.counts(
-        model: 'stock.picking',
-        domain: domain,
-        groupBy: groupByField,
-      );
+    final result = await OdooReadGroup.counts(
+      model: 'stock.picking',
+      domain: domain,
+      groupBy: groupByField,
+    );
 
-      final map = <String, int>{};
-      for (final group in result) {
-        final key = _extractGroupKey(group, groupByField);
-        final count = (group['__count'] ?? 0) as int;
-        map[key] = count;
-        final rawDomain = group['__domain'];
-        domainsOut?[key] = rawDomain is List
-            ? List<dynamic>.from(rawDomain)
-            : [
-                ...domain,
-                [groupByField, '=', group[groupByField] ?? false],
-              ];
-      }
-      return map;
-    } catch (e) {
-      return {};
+    final map = <String, int>{};
+    for (final group in result) {
+      final key = _extractGroupKey(group, groupByField);
+      final count = (group['__count'] ?? 0) as int;
+      map[key] = count;
+      final rawDomain = group['__domain'];
+      domainsOut?[key] = rawDomain is List
+          ? List<dynamic>.from(rawDomain)
+          : [
+              ...domain,
+              [groupByField, '=', group[groupByField] ?? false],
+            ];
     }
+    return map;
   }
 
-  /// What a group is called on screen. Odoo returns selection fields as
-  /// their raw key — priority `'0'` / `'1'`, state `'assigned'` — which
-  /// meant nothing to a user.
+  /// Returns the name a group is shown under.
+  ///
+  /// Odoo returns selection fields as their raw key (priority `'1'`, state
+  /// `'assigned'`), so those are translated here.
   String _extractGroupKey(Map group, String groupByField) {
     final value = group[groupByField];
     if (value == null || value == false) {

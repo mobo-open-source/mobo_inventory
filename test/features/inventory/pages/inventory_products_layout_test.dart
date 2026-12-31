@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobo_inv_app/core/odoo/odoo_search_filters.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:provider/provider.dart';
@@ -93,6 +94,9 @@ void _setScreen(WidgetTester tester, Size size) {
 }
 
 Future<void> _showKanban(WidgetTester tester) async {
+  // The view selector is a dropdown: open it, then pick Kanban.
+  await tester.tap(find.byKey(const ValueKey('inventoryViewSelector')));
+  await tester.pumpAndSettle();
   await tester.tap(find.byKey(const ValueKey('inventoryViewToggleKanban')));
   await tester.pumpAndSettle();
 }
@@ -119,7 +123,6 @@ void main() {
     when(
       () => provider.fetchProducts(forceRefresh: any(named: 'forceRefresh')),
     ).thenAnswer((_) async {});
-    when(() => provider.fetchCategories()).thenAnswer((_) async {});
     when(() => provider.fetchGroupByOptions()).thenAnswer((_) async {});
     when(() => provider.fetchGroupSummary()).thenAnswer((_) async {});
     when(() => provider.loadGroupProducts(any())).thenAnswer((_) async {});
@@ -127,20 +130,17 @@ void main() {
     when(() => provider.canGoToPreviousPage).thenReturn(false);
     when(() => provider.canGoToNextPage).thenReturn(false);
     when(() => provider.getPaginationText()).thenReturn('1-6/6');
-
-    when(() => provider.selectedCategories).thenReturn([]);
-    when(() => provider.inStockOnly).thenReturn(null);
-    when(() => provider.productType).thenReturn(null);
     when(() => provider.isStorable).thenReturn(null);
-    when(() => provider.availableInPos).thenReturn(null);
-    when(() => provider.saleOk).thenReturn(null);
-    when(() => provider.purchaseOk).thenReturn(null);
     when(() => provider.hasActivityException).thenReturn(null);
-    when(() => provider.isActive).thenReturn(true);
+    when(() => provider.activeFilters).thenReturn(const {});
+    when(() => provider.searchFilters).thenReturn(OdooSearchFilters.empty);
     when(() => provider.hasNegativeStock).thenReturn(null);
 
     when(() => provider.selectedGroupBy).thenReturn(null);
     when(() => provider.isGrouped).thenReturn(false);
+    when(() => provider.isLoadingGroups).thenReturn(false);
+    when(() => provider.groupError).thenReturn(null);
+    when(() => provider.hasGroupFailed(any())).thenReturn(false);
     when(() => provider.groupSummary).thenReturn({});
     when(() => provider.loadedGroups).thenReturn({});
   });

@@ -1,103 +1,89 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../../core/odoo/odoo_user_tz.dart';
 import '../../../core/services/odoo_session_manager.dart';
 
+/// Device preferences, and the language and timezone of the signed-in Odoo
+/// user.
 class SettingsProvider extends ChangeNotifier {
-  bool _isLoading = false;
   String? _error;
 
   bool _isLoadingLanguages = false;
-  bool _isLoadingCurrencies = false;
   bool _isLoadingTimezones = false;
 
-  bool _isDarkMode = false;
   bool _enableNotifications = true;
   bool _reduceMotion = false;
-  double _cacheSize = 0.0;
 
   List<Map<String, dynamic>> _availableLanguages = [];
-  List<Map<String, dynamic>> _availableCurrencies = [];
   List<Map<String, dynamic>> _availableTimezones = [];
 
   DateTime? _languagesUpdatedAt;
-  DateTime? _currenciesUpdatedAt;
   DateTime? _timezonesUpdatedAt;
 
   String _selectedLanguage = 'en_US';
-  String _selectedCurrency = 'USD';
   String _selectedTimezone = 'UTC';
 
-  bool get isLoading => _isLoading;
   String? get error => _error;
-  bool get isDarkMode => _isDarkMode;
   bool get enableNotifications => _enableNotifications;
   bool get reduceMotion => _reduceMotion;
-  double get cacheSize => _cacheSize;
 
   bool get isLoadingLanguages => _isLoadingLanguages;
-  bool get isLoadingCurrencies => _isLoadingCurrencies;
   bool get isLoadingTimezones => _isLoadingTimezones;
 
   List<Map<String, dynamic>> get availableLanguages => _availableLanguages;
-  List<Map<String, dynamic>> get availableCurrencies => _availableCurrencies;
   List<Map<String, dynamic>> get availableTimezones => _availableTimezones;
 
   DateTime? get languagesUpdatedAt => _languagesUpdatedAt;
-  DateTime? get currenciesUpdatedAt => _currenciesUpdatedAt;
   DateTime? get timezonesUpdatedAt => _timezonesUpdatedAt;
 
   String get selectedLanguage => _selectedLanguage;
-  String get selectedCurrency => _selectedCurrency;
   String get selectedTimezone => _selectedTimezone;
 
+  /// Loads the saved settings, then refreshes the language and timezone lists
+  /// in the background.
   Future<void> initialize() async {
     await loadLocalSettings();
 
     fetchAllLanguageRegionData();
   }
 
-  /// Forgets the language/currency/timezone lists fetched from the outgoing
-  /// account's server — another server has its own installed languages and
-  /// active currencies — so the Settings screen fetches the new server's
-  /// instead of painting the old one's first. Device preferences (dark mode,
-  /// notifications, reduce motion) are left alone.
+  /// Forgets the language and timezone lists of the outgoing account's server,
+  /// since another server has its own.
+  ///
+  /// Device preferences (notifications, reduce motion) are kept.
   Future<void> resetServerData() async {
     _availableLanguages = [];
-    _availableCurrencies = [];
     _availableTimezones = [];
     _languagesUpdatedAt = null;
-    _currenciesUpdatedAt = null;
     _timezonesUpdatedAt = null;
     notifyListeners();
     try {
       final prefs = await SharedPreferences.getInstance();
       for (final key in const [
         'available_languages',
-        'available_currencies',
         'available_timezones',
         'langs_updated_at',
-        'currs_updated_at',
         'tz_updated_at',
       ]) {
         await prefs.remove(key);
       }
-    } catch (_) {}
+    } catch (_) {
+      // Left on the device: the next fetch replaces them.
+    }
   }
 
+  /// Reads the settings and the cached lists saved on this device.
   Future<void> loadLocalSettings() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       _enableNotifications = prefs.getBool('enable_notifications') ?? true;
       _reduceMotion = prefs.getBool('reduce_motion') ?? false;
-      _isDarkMode = prefs.getBool('dark_mode') ?? false;
 
       _selectedLanguage = prefs.getString('selected_language') ?? 'en_US';
-      _selectedCurrency = prefs.getString('selected_currency') ?? 'USD';
       _selectedTimezone = prefs.getString('selected_timezone') ?? 'UTC';
 
       final cachedLangs = prefs.getString('available_languages');
-      final cachedCurrencies = prefs.getString('available_currencies');
       final cachedTimezones = prefs.getString('available_timezones');
 
       if (cachedLangs != null && cachedLangs.isNotEmpty) {
@@ -105,32 +91,25 @@ class SettingsProvider extends ChangeNotifier {
           _availableLanguages = List<Map<String, dynamic>>.from(
             jsonDecode(cachedLangs),
           );
-        } catch (_) {}
-      }
-      if (cachedCurrencies != null && cachedCurrencies.isNotEmpty) {
-        try {
-          _availableCurrencies = List<Map<String, dynamic>>.from(
-            jsonDecode(cachedCurrencies),
-          );
-        } catch (_) {}
+        } catch (_) {
+          // Unreadable: fetched again.
+        }
       }
       if (cachedTimezones != null && cachedTimezones.isNotEmpty) {
         try {
           _availableTimezones = List<Map<String, dynamic>>.from(
             jsonDecode(cachedTimezones),
           );
-        } catch (_) {}
+        } catch (_) {
+          // Unreadable: fetched again.
+        }
       }
 
       final langsTs = prefs.getInt('langs_updated_at');
-      final currsTs = prefs.getInt('currs_updated_at');
       final tzTs = prefs.getInt('tz_updated_at');
 
       if (langsTs != null && langsTs > 0) {
         _languagesUpdatedAt = DateTime.fromMillisecondsSinceEpoch(langsTs);
-      }
-      if (currsTs != null && currsTs > 0) {
-        _currenciesUpdatedAt = DateTime.fromMillisecondsSinceEpoch(currsTs);
       }
       if (tzTs != null && tzTs > 0) {
         _timezonesUpdatedAt = DateTime.fromMillisecondsSinceEpoch(tzTs);
@@ -143,24 +122,19 @@ class SettingsProvider extends ChangeNotifier {
     }
   }
 
+  /// Saves every setting and the fetched lists on this device.
   Future<void> saveLocalSettings() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('enable_notifications', _enableNotifications);
       await prefs.setBool('reduce_motion', _reduceMotion);
-      await prefs.setBool('dark_mode', _isDarkMode);
 
       await prefs.setString('selected_language', _selectedLanguage);
-      await prefs.setString('selected_currency', _selectedCurrency);
       await prefs.setString('selected_timezone', _selectedTimezone);
 
       await prefs.setString(
         'available_languages',
         jsonEncode(_availableLanguages),
-      );
-      await prefs.setString(
-        'available_currencies',
-        jsonEncode(_availableCurrencies),
       );
       await prefs.setString(
         'available_timezones',
@@ -173,12 +147,6 @@ class SettingsProvider extends ChangeNotifier {
           _languagesUpdatedAt!.millisecondsSinceEpoch,
         );
       }
-      if (_currenciesUpdatedAt != null) {
-        await prefs.setInt(
-          'currs_updated_at',
-          _currenciesUpdatedAt!.millisecondsSinceEpoch,
-        );
-      }
       if (_timezonesUpdatedAt != null) {
         await prefs.setInt(
           'tz_updated_at',
@@ -187,18 +155,6 @@ class SettingsProvider extends ChangeNotifier {
       }
     } catch (e) {
       _error = 'Failed to save settings: $e';
-          }
-  }
-
-  Future<void> updateDarkMode(bool value) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('dark_mode', value);
-      _isDarkMode = value;
-      notifyListeners();
-    } catch (e) {
-      _error = 'Failed to update dark mode: $e';
-      notifyListeners();
     }
   }
 
@@ -227,13 +183,13 @@ class SettingsProvider extends ChangeNotifier {
   }
 
   Future<void> fetchAllLanguageRegionData() async {
-    await Future.wait([
-      fetchAvailableLanguages(),
-      fetchAvailableCurrencies(),
-      fetchAvailableTimezones(),
-    ]);
+    await Future.wait([fetchAvailableLanguages(), fetchAvailableTimezones()]);
   }
 
+  /// Loads the server's active languages and the one set on the user.
+  ///
+  /// A short built-in list is shown when the server cannot be read and none is
+  /// loaded yet.
   Future<void> fetchAvailableLanguages({bool markManual = false}) async {
     _isLoadingLanguages = true;
     notifyListeners();
@@ -256,8 +212,13 @@ class SettingsProvider extends ChangeNotifier {
         _languagesUpdatedAt = DateTime.now();
         await saveLocalSettings();
       }
+
+      final lang = await _readCurrentUserField('lang');
+      if (lang != null) {
+        _selectedLanguage = lang;
+        await saveLocalSettings();
+      }
     } catch (e) {
-      
       if (_availableLanguages.isEmpty) {
         _availableLanguages = [
           {'code': 'en_US', 'name': 'English (US)'},
@@ -273,44 +234,10 @@ class SettingsProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> fetchAvailableCurrencies({bool markManual = false}) async {
-    _isLoadingCurrencies = true;
-    notifyListeners();
-
-    try {
-      final result = await OdooSessionManager.callKwWithCompany({
-        'model': 'res.currency',
-        'method': 'search_read',
-        'args': [
-          [
-            ['active', '=', true],
-          ],
-          ['name', 'full_name', 'symbol', 'position'],
-        ],
-        'kwargs': {'order': 'name'},
-      });
-
-      if (result != null) {
-        _availableCurrencies = List<Map<String, dynamic>>.from(result);
-        _currenciesUpdatedAt = DateTime.now();
-        await saveLocalSettings();
-      }
-    } catch (e) {
-      
-      if (_availableCurrencies.isEmpty) {
-        _availableCurrencies = [
-          {'name': 'USD', 'full_name': 'US Dollar', 'symbol': '\$'},
-          {'name': 'EUR', 'full_name': 'Euro', 'symbol': '€'},
-          {'name': 'GBP', 'full_name': 'British Pound', 'symbol': '£'},
-          {'name': 'INR', 'full_name': 'Indian Rupee', 'symbol': '₹'},
-        ];
-      }
-    } finally {
-      _isLoadingCurrencies = false;
-      notifyListeners();
-    }
-  }
-
+  /// Loads the server's timezones and the one set on the user.
+  ///
+  /// A short built-in list is shown when the server cannot be read and none is
+  /// loaded yet.
   Future<void> fetchAvailableTimezones({bool markManual = false}) async {
     _isLoadingTimezones = true;
     notifyListeners();
@@ -344,8 +271,13 @@ class SettingsProvider extends ChangeNotifier {
         _timezonesUpdatedAt = DateTime.now();
         await saveLocalSettings();
       }
+
+      final tz = await _readCurrentUserField('tz');
+      if (tz != null) {
+        _selectedTimezone = tz;
+        await saveLocalSettings();
+      }
     } catch (e) {
-      
       if (_availableTimezones.isEmpty) {
         _availableTimezones = [
           {'code': 'UTC', 'name': 'UTC'},
@@ -360,20 +292,43 @@ class SettingsProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> updateLanguage(String value) async {
-    await updateUserPreferences(language: value);
+  /// Reads [field] from the logged-in `res.users` record; null when it is unset
+  /// (Odoo returns `false`) or the server can't be reached.
+  Future<String?> _readCurrentUserField(String field) async {
+    try {
+      final session = await OdooSessionManager.getCurrentSession();
+      if (session == null) return null;
+      final data = await OdooSessionManager.callKwWithCompany({
+        'model': 'res.users',
+        'method': 'read',
+        'args': [
+          [session.userId],
+          [field],
+        ],
+        'kwargs': {},
+      });
+      if (data is List && data.isNotEmpty) {
+        final value = data.first[field];
+        if (value is String && value.isNotEmpty) return value;
+      }
+    } catch (_) {
+      // Unknown: the caller keeps the value it has.
+    }
+    return null;
   }
 
-  Future<void> updateCurrency(String value) async {
-    _selectedCurrency = value;
-    await saveLocalSettings();
-    notifyListeners();
+  Future<void> updateLanguage(String value) async {
+    await updateUserPreferences(language: value);
   }
 
   Future<void> updateTimezone(String value) async {
     await updateUserPreferences(timezone: value);
   }
 
+  /// Writes the user's [language] and [timezone] to Odoo, skipping the ones
+  /// left null.
+  ///
+  /// Sets [error] and rethrows when the write fails.
   Future<void> updateUserPreferences({
     String? language,
     String? timezone,
@@ -402,17 +357,22 @@ class SettingsProvider extends ChangeNotifier {
         });
 
         if (language != null) _selectedLanguage = language;
-        if (timezone != null) _selectedTimezone = timezone;
+        if (timezone != null) {
+          _selectedTimezone = timezone;
+          OdooUserTz.clear();
+        }
 
         await saveLocalSettings();
         notifyListeners();
       }
     } catch (e) {
       _error = 'Failed to update user preferences: $e';
-            rethrow;
+      rethrow;
     }
   }
 
+  /// Returns the name of the language [code], or the code itself when it is
+  /// unknown.
   String getLanguageDisplayName(String code) {
     final language = _availableLanguages.firstWhere(
       (lang) => lang['code'] == code,
@@ -421,61 +381,13 @@ class SettingsProvider extends ChangeNotifier {
     return language['name'] ?? code;
   }
 
-  String getCurrencyDisplayName(String code) {
-    final currency = _availableCurrencies.firstWhere(
-      (curr) => curr['name'] == code,
-      orElse: () => {'full_name': code},
-    );
-    return currency['full_name'] ?? code;
-  }
-
+  /// Returns the name of the timezone [code], or the code itself when it is
+  /// unknown.
   String getTimezoneDisplayName(String code) {
     final timezone = _availableTimezones.firstWhere(
       (tz) => tz['code'] == code,
       orElse: () => {'name': code},
     );
     return timezone['name'] ?? code;
-  }
-
-  Future<void> calculateCacheSize() async {
-
-    _cacheSize = 0.0;
-    notifyListeners();
-  }
-
-  Future<void> clearCache({Function? onClearProviderCaches}) async {
-    try {
-      _isLoading = true;
-      notifyListeners();
-
-      if (onClearProviderCaches != null) {
-        await onClearProviderCaches();
-      }
-
-      final prefs = await SharedPreferences.getInstance();
-      final keysToKeep = [
-        'dark_mode',
-        'enable_notifications',
-        'reduce_motion',
-        'selected_language',
-        'selected_currency',
-        'selected_timezone',
-      ];
-      final allKeys = prefs.getKeys();
-
-      for (final key in allKeys) {
-        if (!keysToKeep.contains(key)) {
-          await prefs.remove(key);
-        }
-      }
-
-      _cacheSize = 0.0;
-      _isLoading = false;
-      notifyListeners();
-    } catch (e) {
-      _error = 'Failed to clear cache: $e';
-      _isLoading = false;
-      notifyListeners();
-    }
   }
 }

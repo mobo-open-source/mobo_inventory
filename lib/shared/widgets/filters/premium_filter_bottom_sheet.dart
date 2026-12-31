@@ -1,13 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:hugeicons/hugeicons.dart';
 import 'package:intl/intl.dart';
 import '../../../core/const/app_colors.dart' as app_colors;
 import '../../../core/theme/app_theme.dart';
 import '../forms/mobo_date_picker.dart';
 import '../layout/collapsible_header_layout.dart';
+import '../snackbars/custom_snackbar.dart';
+import 'date_range_filter_fields.dart';
 
-/// Represents a single filter option (checkbox, chip, dropdown, range, etc.)
+/// One choice in a [FilterGroup].
+///
+/// [value] is whether the option is on. [selectedValue] holds its extra data:
+/// the picked [DateTime] of a date option, or the period (`'day'`,
+/// `'month'`...) of a date to group by. The sheet does not use [type],
+/// [options] or [rangeData], and shows [subtitle] only on the Group By tab.
 class FilterOption {
   final String title;
   final String? subtitle;
@@ -28,20 +34,49 @@ class FilterOption {
   });
 }
 
-/// Logical grouping of related filter options (e.g. "Status", "Date", "Salesperson")
+/// A set of related filter options, such as "Status".
+///
+/// An empty [title] draws the group as a plain section under a separator line;
+/// give it an [id] then, since the values [PremiumFilterBottomSheet.onApply]
+/// reports are keyed by it. A [title] containing "date" draws the options as
+/// date fields instead of chips. [isExpanded] has no effect.
 class FilterGroup {
   final String title;
   final List<FilterOption> options;
   bool isExpanded;
 
+  /// Prefix of this group's keys in the applied values.
+  ///
+  /// Defaults to the [title] in snake case: "Stock Status" gives
+  /// `stock_status_in_stock`.
+  final String? id;
+
+  /// Allows one option at most: choosing one turns the others off.
+  final bool singleSelect;
+
   FilterGroup({
     required this.title,
     required this.options,
     this.isExpanded = false,
+    this.id,
+    this.singleSelect = false,
   });
+
+  /// The key prefix in use: [id], or the [title] in snake case.
+  String get valuePrefix => id ?? title.toLowerCase().replaceAll(' ', '_');
 }
 
-/// Advanced filter bottom sheet with tabs: Filters + Group By
+/// Bottom sheet with a Filter tab and a Group By tab.
+///
+/// Open it with [show]. The sheet edits copies of the groups, so closing it
+/// without applying changes nothing.
+///
+/// [onApply] runs for both "Apply" and "Clear All". Its map holds, for every
+/// option, `<group>_<option>` with whether it is on, and
+/// `<group>_<option>_value` with its [FilterOption.selectedValue] if it has
+/// one, using the titles in snake case. An option that was turned off can still
+/// have a `_value` entry, so check the on/off entry before using it. [clearAll]
+/// has no effect.
 class PremiumFilterBottomSheet extends StatefulWidget {
   final List<FilterGroup> filterGroups;
   final List<FilterGroup> groupByOptions;
@@ -60,7 +95,7 @@ class PremiumFilterBottomSheet extends StatefulWidget {
     this.primaryColor = app_colors.primaryColor,
   });
 
-  /// Convenience method to show the bottom sheet
+  /// Opens the sheet over the whole app; it closes itself after [onApply] runs.
   static void show({
     required BuildContext context,
     required List<FilterGroup> filterGroups,
@@ -72,11 +107,9 @@ class PremiumFilterBottomSheet extends StatefulWidget {
     showModalBottomSheet(
       isScrollControlled: true,
       useRootNavigator: true,
-      // Keeps the sheet below the status bar when it grows to (nearly) full
-      // height on a short screen; the portrait sheet never gets that tall.
+      // Keeps the sheet below the status bar when it takes nearly the full
+      // height of a short screen.
       useSafeArea: true,
-      // Centred and capped in landscape, so rows and the footer buttons
-      // aren't stretched across the whole width.
       constraints: const BoxConstraints(maxWidth: _maxSheetWidth),
       context: context,
       backgroundColor: Colors.transparent,
@@ -92,7 +125,8 @@ class PremiumFilterBottomSheet extends StatefulWidget {
     );
   }
 
-  /// Widest the sheet gets (the Material 3 default for bottom sheets).
+  /// Widest the sheet gets, so its rows and buttons are not stretched across a
+  /// wide screen. This is the Material 3 default for bottom sheets.
   static const double _maxSheetWidth = 640;
 
   @override
@@ -100,6 +134,7 @@ class PremiumFilterBottomSheet extends StatefulWidget {
       _PremiumFilterBottomSheetState();
 }
 
+/// Holds the edited copy of the groups until it is applied.
 class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     with TickerProviderStateMixin {
   late List<FilterGroup> _tempFilterGroups;
@@ -117,7 +152,9 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     _tempFilterGroups = widget.filterGroups.map((group) {
       return FilterGroup(
         title: group.title,
+        id: group.id,
         isExpanded: group.isExpanded,
+        singleSelect: group.singleSelect,
         options: group.options.map((option) {
           return FilterOption(
             title: option.title,
@@ -135,7 +172,9 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     _tempGroupByOptions = widget.groupByOptions.map((group) {
       return FilterGroup(
         title: group.title,
+        id: group.id,
         isExpanded: group.isExpanded,
+        singleSelect: group.singleSelect,
         options: group.options.map((option) {
           return FilterOption(
             title: option.title,
@@ -157,27 +196,28 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     super.dispose();
   }
 
+  /// Builds the map passed to [PremiumFilterBottomSheet.onApply].
   Map<String, dynamic> _collectValues() {
     Map<String, dynamic> result = {};
 
     for (var group in _tempFilterGroups) {
-      String groupPrefix = '${group.title.toLowerCase().replaceAll(' ', '_')}_';
+      String groupPrefix = '${group.valuePrefix}_';
       for (var option in group.options) {
         String key = option.title.toLowerCase().replaceAll(' ', '_');
         result['$groupPrefix$key'] = option.value;
         if (option.selectedValue != null) {
-          result['${groupPrefix}${key}_value'] = option.selectedValue;
+          result['$groupPrefix${key}_value'] = option.selectedValue;
         }
       }
     }
 
     for (var group in _tempGroupByOptions) {
-      String groupPrefix = '${group.title.toLowerCase().replaceAll(' ', '_')}_';
+      String groupPrefix = '${group.valuePrefix}_';
       for (var option in group.options) {
         String key = option.title.toLowerCase().replaceAll(' ', '_');
         result['$groupPrefix$key'] = option.value;
         if (option.selectedValue != null) {
-          result['${groupPrefix}${key}_value'] = option.selectedValue;
+          result['$groupPrefix${key}_value'] = option.selectedValue;
         }
       }
     }
@@ -185,9 +225,34 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     return result;
   }
 
-  /// Gap left above the sheet on a short screen, so the barrier still shows
-  /// and it reads as a sheet rather than a new page.
+  /// Gap left above the sheet on a short screen, so it still reads as a sheet
+  /// rather than a new page.
   static const double _compactTopGap = 8;
+
+  /// Side inset shared by everything in the sheet, so the title, options and
+  /// buttons all start and end on the same line.
+  static const double _inset = 16;
+
+  /// Whether [group] is a date group of exactly a start and an end option,
+  /// which is shown as one validated From / To pair.
+  static bool _isDateRangePair(FilterGroup group) =>
+      group.title.toLowerCase().contains('date') && group.options.length == 2;
+
+  /// False when a From / To pair has its start after its end; such a range is
+  /// never applied.
+  bool _dateRangesValid() {
+    for (final group in _tempFilterGroups.where(_isDateRangePair)) {
+      final start = group.options[0].selectedValue;
+      final end = group.options[1].selectedValue;
+      if (!DateRangeFilterFields.isValid(
+        start is DateTime ? start : null,
+        end is DateTime ? end : null,
+      )) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -217,10 +282,11 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     );
   }
 
-  /// The sheet's rounded, coloured surface. The transparent [Material] gives
-  /// the radio tiles, chips and date fields somewhere above that colour to
-  /// paint their ripples; otherwise they land on the route's Material
-  /// underneath it and never show.
+  /// The sheet's rounded, coloured surface.
+  ///
+  /// The transparent [Material] gives the tiles, chips and date fields a place
+  /// above that colour to paint their ripples. Without it they land on the
+  /// route's own Material underneath and never show.
   Widget _buildSurface({
     required double height,
     required BoxDecoration decoration,
@@ -233,11 +299,12 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     );
   }
 
-  /// Short-screen (phone in landscape) layout. At 80% of a ~400px height the
-  /// fixed title, tabs and footer would leave the options a sliver, so here
-  /// the sheet takes nearly all the height below the status bar, the title
-  /// and tabs scroll away with the options, and only the drag handle and the
-  /// footer buttons stay pinned.
+  /// Layout for a short screen, such as a phone in landscape.
+  ///
+  /// A fixed title, tabs and footer would leave the options almost no room.
+  /// Here the sheet takes nearly the full height, the title and tabs scroll
+  /// away with the options, and only the drag handle and the footer stay
+  /// pinned.
   Widget _buildCompactSheet(bool isDark, BoxDecoration decoration) {
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -264,8 +331,8 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
                       ),
                     ),
                   ],
-                  // Each tab's scroll view has no controller of its own, so
-                  // it picks up the NestedScrollView's and drives the header.
+                  // The tabs' scroll views have no controller of their own, so
+                  // they pick up the NestedScrollView's and move the header.
                   body: _buildTabBarView(isDark),
                 ),
               ),
@@ -279,7 +346,7 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
 
   Widget _buildDragHandle(bool isDark) {
     return Container(
-      padding: const EdgeInsets.only(top: 12, bottom: 8),
+      padding: const EdgeInsets.only(top: 10, bottom: 4),
       child: Center(
         child: Container(
           width: 40,
@@ -302,7 +369,7 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
 
   Widget _buildHeader(bool isDark, {bool compact = false}) {
     return Container(
-      padding: EdgeInsets.symmetric(horizontal: 20, vertical: compact ? 4 : 16),
+      padding: EdgeInsets.fromLTRB(_inset, 0, _inset - 8, compact ? 4 : 8),
       child: Row(
         children: [
           Expanded(
@@ -322,6 +389,7 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
               color: isDark ? Colors.white70 : Colors.black54,
             ),
             splashRadius: 20,
+            visualDensity: VisualDensity.compact,
           ),
         ],
       ),
@@ -330,7 +398,7 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
 
   Widget _buildTabBar(bool isDark) {
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16),
+      margin: const EdgeInsets.symmetric(horizontal: _inset),
       decoration: BoxDecoration(
         color: isDark ? Colors.grey[850] : Colors.grey[100],
         borderRadius: BorderRadius.circular(12),
@@ -371,7 +439,7 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
   Widget _buildFiltersTab(bool isDark) {
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      padding: const EdgeInsets.fromLTRB(_inset, 10, _inset, 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -384,6 +452,9 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     );
   }
 
+  /// The "Active Filters" chips, one for each group with an option on.
+  ///
+  /// Closing a chip turns off every option of its group.
   Widget _buildActiveSelections(bool isDark) {
     List<Widget> activeChips = [];
 
@@ -395,12 +466,21 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
       if (count > 0) {
         activeChips.add(
           _buildActiveChip(
-            label: '${group.title} ($count)',
+            // An untitled group is named by its choices: "Goods or Services".
+            label: group.title.isEmpty
+                ? group.options
+                      .where((option) => option.value == true)
+                      .map((option) => option.title)
+                      .join(' or ')
+                : group.singleSelect
+                ? '${group.title}: ${group.options.firstWhere((option) => option.value == true).title}'
+                : '${group.title} ($count)',
             isDark: isDark,
             onRemove: () {
               setState(() {
                 for (var opt in group.options) {
                   opt.value = false;
+                  opt.selectedValue = null;
                 }
               });
             },
@@ -424,8 +504,8 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
               color: widget.primaryColor,
             ),
           ),
-          const SizedBox(height: 15),
-          Wrap(spacing: 8, runSpacing: 4, children: activeChips),
+          const SizedBox(height: 12),
+          Wrap(spacing: 8, runSpacing: 8, children: activeChips),
         ],
       ),
     );
@@ -439,9 +519,13 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
-        color: widget.primaryColor.withValues(alpha: 0.08),
+        color: isDark ? AppTheme.darkActiveFill : AppTheme.primaryWashSolid,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: widget.primaryColor.withValues(alpha: 0.3)),
+        border: Border.all(
+          color: isDark
+              ? AppTheme.darkActiveBorder
+              : widget.primaryColor.withValues(alpha: 0.3),
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -450,7 +534,7 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
             label,
             style: TextStyle(
               fontSize: 12,
-              color: widget.primaryColor,
+              color: isDark ? AppTheme.darkActiveText : widget.primaryColor,
               fontWeight: FontWeight.w500,
             ),
           ),
@@ -460,7 +544,7 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
             child: Icon(
               Icons.close,
               size: 14,
-              color: isDark ? Colors.white70 : Colors.black54,
+              color: isDark ? AppTheme.darkActiveText : widget.primaryColor,
             ),
           ),
         ],
@@ -468,6 +552,7 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     );
   }
 
+  /// One group: its title or separator line, then its chips or date fields.
   Widget _buildFilterGroup(int groupIndex, bool isDark) {
     final group = _tempFilterGroups[groupIndex];
     final isDateField = group.title.toLowerCase().contains('date');
@@ -475,19 +560,31 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(0, 24, 0, 12),
-          child: Text(
-            group.title,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: isDark ? Colors.grey[400] : Colors.grey[600],
+        if (group.title.isEmpty)
+          groupIndex == 0
+              ? const SizedBox(height: 12)
+              : Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: Divider(
+                    height: 1,
+                    thickness: 1,
+                    color: isDark ? Colors.grey[800] : Colors.grey[200],
+                  ),
+                )
+        else
+          Padding(
+            padding: const EdgeInsets.fromLTRB(0, 24, 0, 12),
+            child: Text(
+              group.title,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: isDark ? Colors.grey[400] : Colors.grey[600],
+              ),
             ),
           ),
-        ),
         if (isDateField)
-          _buildDateRangeGroup(group, isDark)
+          _buildDateRangeGroup(group)
         else
           Wrap(
             spacing: 8,
@@ -500,7 +597,33 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     );
   }
 
-  Widget _buildDateRangeGroup(FilterGroup group, bool isDark) {
+  /// The date fields of a group: a From / To pair, or one field per option when
+  /// the group does not have exactly two.
+  Widget _buildDateRangeGroup(FilterGroup group) {
+    if (_isDateRangePair(group)) {
+      final start = group.options[0];
+      final end = group.options[1];
+      void setDate(FilterOption option, DateTime? date) {
+        setState(() {
+          option.selectedValue = date;
+          option.value = date != null;
+        });
+      }
+
+      return DateRangeFilterFields(
+        startDate: start.selectedValue is DateTime
+            ? start.selectedValue as DateTime
+            : null,
+        endDate: end.selectedValue is DateTime
+            ? end.selectedValue as DateTime
+            : null,
+        startPlaceholder: start.title,
+        endPlaceholder: end.title,
+        onStartChanged: (date) => setDate(start, date),
+        onEndChanged: (date) => setDate(end, date),
+      );
+    }
+
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: group.options.asMap().entries.map((entry) {
@@ -511,10 +634,11 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
             padding: EdgeInsets.only(
               right: index < group.options.length - 1 ? 8 : 0,
             ),
-            child: _buildDateInput(
-              label: option.title,
-              value: option.selectedValue,
-              isDark: isDark,
+            child: DateFilterField(
+              text: option.selectedValue is DateTime
+                  ? DateFormat('MMM dd, yyyy').format(option.selectedValue)
+                  : option.title,
+              isSet: option.selectedValue != null,
               onTap: () async {
                 final date = await MoboDatePicker.show(
                   context: context,
@@ -542,66 +666,9 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     );
   }
 
-  Widget _buildDateInput({
-    required String label,
-    required dynamic value,
-    required bool isDark,
-    required VoidCallback onTap,
-    required VoidCallback onClear,
-  }) {
-    final displayValue = value is DateTime
-        ? DateFormat('MMM dd, yyyy').format(value)
-        : label;
-
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-        // §6 filled field — transparent border, no outline at rest.
-        decoration: BoxDecoration(
-          color: isDark ? Colors.grey[850] : AppTheme.inputFill,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.transparent),
-        ),
-        child: Row(
-          children: [
-            HugeIcon(
-              icon: HugeIcons.strokeRoundedCalendar03,
-              size: 16,
-              color: isDark ? Colors.grey[500]! : Colors.grey[600]!,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                displayValue,
-                overflow: TextOverflow.ellipsis,
-                maxLines: 1,
-                style: TextStyle(
-                  color: value != null
-                      ? (isDark ? Colors.white : Colors.black87)
-                      : (isDark ? Colors.grey[400] : Colors.grey[600]),
-                  fontSize: 13,
-                  fontWeight: value != null ? FontWeight.w600 : FontWeight.w400,
-                  fontStyle: value != null
-                      ? FontStyle.normal
-                      : FontStyle.italic,
-                ),
-              ),
-            ),
-            if (value != null)
-              GestureDetector(
-                onTap: onClear,
-                child: Icon(Icons.close, size: 16, color: Colors.grey[400]),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildChipOption(int groupIndex, int optionIndex, bool isDark) {
-    final option = _tempFilterGroups[groupIndex].options[optionIndex];
+    final group = _tempFilterGroups[groupIndex];
+    final option = group.options[optionIndex];
 
     return _buildChoiceChip(
       label: option.title,
@@ -609,14 +676,19 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
       isDark: isDark,
       onSelected: (val) {
         setState(() {
+          if (val && group.singleSelect) {
+            for (final other in group.options) {
+              other.value = false;
+            }
+          }
           option.value = val;
         });
       },
     );
   }
 
-  /// The sheet's selectable chip: a pale primary tint with a grey outline
-  /// at rest, filled primary once selected.
+  /// The sheet's selectable chip: filled with the brand colour when on, and a
+  /// faint tint (light mode) or neutral grey (dark mode) when off.
   Widget _buildChoiceChip({
     required String label,
     required bool selected,
@@ -629,21 +701,22 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
         label,
         style: TextStyle(
           fontSize: fontSize,
-          fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-          color: selected
-              ? Colors.white
-              : (isDark ? Colors.white70 : Colors.black87),
+          fontWeight: selected || isDark ? FontWeight.w600 : FontWeight.w400,
+          color: selected || isDark ? Colors.white : Colors.black87,
         ),
       ),
       selected: selected,
       selectedColor: widget.primaryColor,
-      backgroundColor: widget.primaryColor.withValues(alpha: 0.08),
+      // Must be opaque: the chip's canvas shows through a translucent colour.
+      backgroundColor: isDark
+          ? AppTheme.darkOptionFill
+          : AppTheme.primaryWashSolid,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(8),
         side: BorderSide(
           color: selected
               ? widget.primaryColor
-              : (isDark ? Colors.grey[700]! : Colors.grey[300]!),
+              : (isDark ? AppTheme.darkOptionBorder : Colors.grey[300]!),
         ),
       ),
       onSelected: onSelected,
@@ -654,7 +727,7 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
   Widget _buildGroupByTab(bool isDark) {
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+      padding: const EdgeInsets.symmetric(horizontal: _inset, vertical: 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -683,6 +756,7 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     );
   }
 
+  /// The "None" row, selected while no grouping is on.
   Widget _buildNoneGroupByOption(bool isDark) {
     bool isNoneSelected = true;
     for (var group in _tempGroupByOptions) {
@@ -725,6 +799,10 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     );
   }
 
+  /// The radio rows of one group on the Group By tab.
+  ///
+  /// An option whose title names a date also shows chips for the period to
+  /// group by while it is selected, starting at day.
   Widget _buildGroupByGroup(int groupIndex, bool isDark) {
     final group = _tempGroupByOptions[groupIndex];
 
@@ -827,12 +905,16 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
     return null;
   }
 
+  /// The pinned "Clear All" and "Apply" buttons.
+  ///
+  /// Both apply and close the sheet, but "Apply" stops at a reversed date
+  /// range.
   Widget _buildBottomActions(bool isDark, {bool compact = false}) {
-    final vertical = compact ? 12.0 : 20.0;
+    final vertical = compact ? 10.0 : 12.0;
     return Container(
       padding: EdgeInsets.only(
-        left: 20,
-        right: 20,
+        left: _inset,
+        right: _inset,
         bottom: vertical + MediaQuery.of(context).padding.bottom,
         top: vertical,
       ),
@@ -888,6 +970,13 @@ class _PremiumFilterBottomSheetState extends State<PremiumFilterBottomSheet>
               height: 48,
               child: ElevatedButton(
                 onPressed: () {
+                  if (!_dateRangesValid()) {
+                    CustomSnackbar.showError(
+                      context,
+                      DateRangeFilterFields.rangeError,
+                    );
+                    return;
+                  }
                   widget.onApply(_collectValues());
                   Navigator.pop(context);
                 },

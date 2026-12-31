@@ -1,11 +1,21 @@
-import 'package:flutter/foundation.dart';
-
 import 'odoo_session_manager.dart';
 import 'connectivity_service.dart';
 
+/// Tells which Odoo models exist on the connected server.
 class OdooMetadataService {
+  /// Definite answers by model name, kept until [reset].
   static final Map<String, bool> _modelCache = {};
 
+  /// Whether [model] exists on the server.
+  ///
+  /// Asks `ir.model` first, then calls `fields_get` on the model itself, as the
+  /// user may not be allowed to read `ir.model`. Only definite answers are
+  /// cached. Connection errors are rethrown.
+  ///
+  /// Any other failure is ambiguous (access rights, an expired session, a
+  /// passing server error). It must not be cached as missing, which would hide
+  /// the feature until the next login. It counts as present, so that the real
+  /// request shows its own error instead of an "install this app" message.
   static Future<bool> hasModel(String model) async {
     if (_modelCache.containsKey(model)) return _modelCache[model] ?? false;
     try {
@@ -27,11 +37,6 @@ class OdooMetadataService {
         rethrow;
       }
 
-      // The `ir.model` lookup above failed for a reason OTHER than
-      // connectivity (e.g. an access error on `ir.model` itself, or a
-      // session hiccup) — that is NOT proof the model is missing, so fall
-      // through to a second, more direct check before drawing any
-      // conclusion.
       try {
         final res = await OdooSessionManager.callKwWithCompany({
           'model': model,
@@ -49,15 +54,9 @@ class OdooMetadataService {
           rethrow;
         }
 
-        // Only cache "missing" when the server explicitly says the model
-        // doesn't exist. Any other failure here (access rights, an expired
-        // session that hadn't refreshed yet, a transient server error) is
-        // ambiguous and must NOT be memoized as "not installed" — that cache
-        // never expires, so a single bad moment (e.g. mid session-refresh)
-        // would permanently hide this feature for the rest of the app
-        // session even after the real condition clears up.
         final errStr = e2.toString().toLowerCase();
-        final confirmedMissing = errStr.contains('invalid model name') ||
+        final confirmedMissing =
+            errStr.contains('invalid model name') ||
             errStr.contains("keyerror: '${model.toLowerCase()}'") ||
             errStr.contains('object has no attribute') ||
             (errStr.contains('model') &&
@@ -69,14 +68,12 @@ class OdooMetadataService {
           return false;
         }
 
-        // Ambiguous failure — don't cache anything, assume present so the
-        // real data fetch proceeds and surfaces its own accurate error
-        // instead of a misleading "please install this app" message.
         return true;
       }
     }
   }
 
+  /// Forgets every answer. Call it when the server or account changes.
   static void reset() {
     _modelCache.clear();
   }

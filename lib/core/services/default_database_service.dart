@@ -3,20 +3,28 @@ import 'dart:convert' as convert;
 import 'package:http/http.dart' as http;
 import 'package:odoo_rpc/odoo_rpc.dart';
 
+import 'device_user_agent.dart';
+
 /// Finds a server's database when it does not publish its database list.
 ///
 /// Odoo servers with `list_db = False` answer `/web/database/list` with an
-/// access error, which left the sign-in screen with nothing to pick. This tries,
-/// in order, the `/mobo/db` endpoint, the database Odoo names in its pages and
-/// cookies, the `db` it redirects with, and `get_session_info`. Ported from
-/// Mobo Billing so both apps discover databases the same way.
+/// access error, which leaves the sign-in screen with nothing to pick.
 class DefaultDatabaseService {
   DefaultDatabaseService._();
 
-  static const String _userAgent =
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+  static String get _userAgent => DeviceUserAgent.value;
 
-  /// Attempts to automatically discover the default database name from an Odoo server.
+  /// Returns the database of the server at [baseUrl], or null when none is
+  /// found.
+  ///
+  /// Tries, in this order:
+  ///
+  /// 1. the `/mobo/db` endpoint, which answers `{"db": "<name>"}`;
+  /// 2. the pages and cookies of `/`, `/odoo` and `/web/login`;
+  /// 3. the `db` named in the redirects of `/web/database/selector`, `/odoo`
+  ///    and `/`;
+  /// 4. `get_session_info`, by POST, by GET, then through [OdooClient] and
+  ///    [_probeDbWithRpc].
   static Future<String?> getDefaultDatabase(String baseUrl) async {
     try {
       String cleanUrl = baseUrl.endsWith('/')
@@ -32,7 +40,7 @@ class DefaultDatabaseService {
       String cookieHeader = '';
 
       try {
-        Future<String?> _tryCustomDbEndpoint(String base) async {
+        Future<String?> tryCustomDbEndpoint(String base) async {
           final uri = Uri.parse('$base/mobo/db');
 
           try {
@@ -58,13 +66,13 @@ class DefaultDatabaseService {
         }
 
         final customDb =
-            await _tryCustomDbEndpoint(cleanUrl) ??
-            await _tryCustomDbEndpoint('$cleanUrl/odoo');
+            await tryCustomDbEndpoint(cleanUrl) ??
+            await tryCustomDbEndpoint('$cleanUrl/odoo');
         if (customDb != null && customDb.isNotEmpty) {
           return customDb;
         }
 
-        String _mergeCookies(String? setCookie, String current) {
+        String mergeCookies(String? setCookie, String current) {
           if (setCookie == null || setCookie.isEmpty) return current;
 
           final Map<String, String> cookiesMap = {};
@@ -105,7 +113,7 @@ class DefaultDatabaseService {
           headers: {'User-Agent': _userAgent},
         );
 
-        cookieHeader = _mergeCookies(
+        cookieHeader = mergeCookies(
           warmRoot.headers['set-cookie'],
           cookieHeader,
         );
@@ -120,7 +128,7 @@ class DefaultDatabaseService {
           headers: {'User-Agent': _userAgent},
         );
 
-        cookieHeader = _mergeCookies(
+        cookieHeader = mergeCookies(
           warmOdoo.headers['set-cookie'],
           cookieHeader,
         );
@@ -135,7 +143,7 @@ class DefaultDatabaseService {
           headers: {'User-Agent': _userAgent},
         );
 
-        cookieHeader = _mergeCookies(
+        cookieHeader = mergeCookies(
           warmLogin.headers['set-cookie'],
           cookieHeader,
         );
@@ -145,7 +153,7 @@ class DefaultDatabaseService {
             _extractDbFromCookies(warmLogin.headers['set-cookie']);
         if (dbFromLogin != null) return dbFromLogin;
 
-        Future<String?> _tryRedirectProbe(String path, String cookies) async {
+        Future<String?> tryRedirectProbe(String path, String cookies) async {
           final uri = Uri.parse('$cleanUrl$path');
 
           final req = http.Request('GET', uri)
@@ -211,20 +219,22 @@ class DefaultDatabaseService {
               if (db != null) {
                 return db;
               }
-            } catch (e) {}
+            } catch (_) {
+              // The next way of finding the database is tried.
+            }
           }
           return null;
         }
 
         final dbFromRedirect =
-            await _tryRedirectProbe('/web/database/selector', cookieHeader) ??
-            await _tryRedirectProbe('/odoo', cookieHeader) ??
-            await _tryRedirectProbe('/', cookieHeader);
+            await tryRedirectProbe('/web/database/selector', cookieHeader) ??
+            await tryRedirectProbe('/odoo', cookieHeader) ??
+            await tryRedirectProbe('/', cookieHeader);
         if (dbFromRedirect != null && dbFromRedirect.isNotEmpty) {
           return dbFromRedirect;
         }
 
-        Future<String?> _trySessionInfo(String base, String cookies) async {
+        Future<String?> trySessionInfo(String base, String cookies) async {
           final uri = Uri.parse('$base/web/session/get_session_info');
 
           final resp = await client.post(
@@ -270,10 +280,8 @@ class DefaultDatabaseService {
           return null;
         }
 
-        String? dbFromSession = await _trySessionInfo(cleanUrl, cookieHeader);
-        if (dbFromSession == null) {
-          dbFromSession = await _trySessionInfo('$cleanUrl/odoo', cookieHeader);
-        }
+        String? dbFromSession = await trySessionInfo(cleanUrl, cookieHeader);
+        dbFromSession ??= await trySessionInfo('$cleanUrl/odoo', cookieHeader);
         if (dbFromSession == null) {
           Future<String?> trySessionInfoGet(String base, String cookies) async {
             final uri = Uri.parse('$base/web/session/get_session_info');
@@ -320,7 +328,10 @@ class DefaultDatabaseService {
       }
 
       try {
-        final rpcClient = OdooClient(cleanUrl);
+        final rpcClient = OdooClient(
+          cleanUrl,
+          httpClient: DeviceUserAgentClient(),
+        );
 
         final info = await rpcClient.callRPC(
           '/web/session/get_session_info',
@@ -345,6 +356,10 @@ class DefaultDatabaseService {
     return null;
   }
 
+  /// Reads the database from `get_session_info`, sending [cookies] when given.
+  ///
+  /// When Odoo answers "Session Expired", the request is sent once more. If the
+  /// server handed out cookies, `/web` is opened with them first.
   static Future<String?> _probeDbWithRpc(
     String baseUrl, {
     String? cookies,
@@ -452,7 +467,9 @@ class DefaultDatabaseService {
                   },
                 )
                 .timeout(const Duration(seconds: 5));
-          } catch (e) {}
+          } catch (_) {
+            // Only a warm-up: the next request reports a real problem.
+          }
 
           response = await doPost(mergedCookies);
         } else {
@@ -514,6 +531,7 @@ class DefaultDatabaseService {
     return null;
   }
 
+  /// Returns the database in a `last_used_database` or `db` cookie, or null.
   static String? _extractDbFromCookies(String? setCookie) {
     if (setCookie == null) return null;
 
@@ -538,6 +556,11 @@ class DefaultDatabaseService {
     return null;
   }
 
+  /// Returns the database named in an Odoo page, or null.
+  ///
+  /// Looks at the embedded session info, the inline scripts, the login form's
+  /// `db` field, any `"db": "..."` pair, and last the links and `data-db`
+  /// attributes.
   static String? _extractDbFromHtml(String body) {
     try {
       final assignmentMatch = RegExp(
@@ -553,7 +576,9 @@ class DefaultDatabaseService {
                 return data['db'];
               }
             }
-          } catch (e) {}
+          } catch (_) {
+            // Not JSON: the next pattern is tried.
+          }
         }
       }
 
@@ -669,7 +694,6 @@ class DefaultDatabaseService {
           return db;
         }
       }
-
     } catch (_) {}
     return null;
   }

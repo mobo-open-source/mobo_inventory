@@ -1,3 +1,4 @@
+/// A reordering rule (`stock.warehouse.orderpoint`).
 class ReplenishmentOrderpoint {
   final int id;
   final int? productId;
@@ -12,7 +13,11 @@ class ReplenishmentOrderpoint {
   final double minQty;
   final double maxQty;
   final double toOrder;
+
+  /// `auto` or `manual`.
   final String trigger;
+
+  /// Whether [snoozedUntil] is still in the future.
   final bool snoozed;
   final DateTime? snoozedUntil;
 
@@ -35,6 +40,7 @@ class ReplenishmentOrderpoint {
     this.snoozedUntil,
   });
 
+  /// Reads an Odoo record or the form written by [toJson].
   factory ReplenishmentOrderpoint.fromJson(Map<String, dynamic> json) {
     List asList(dynamic v) => (v is List)
         ? v
@@ -103,6 +109,7 @@ class ReplenishmentOrderpoint {
     );
   }
 
+  /// Builds a record in Odoo's shape, kept with the recently opened items.
   Map<String, dynamic> toJson() {
     return {
       'id': id,

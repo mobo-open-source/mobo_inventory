@@ -1,15 +1,14 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'package:hugeicons/hugeicons.dart';
-import '../../../core/const/app_colors.dart';
-import '../../../core/theme/app_theme.dart';
 
-/// Labeled text field matching the mobo design system.
+import '../../../core/theme/app_theme.dart';
+import 'field_label.dart';
+
+/// Labelled text field for a `MoboFormCard`.
 ///
-/// Uses a [FocusNode]-driven [AnimatedContainer] border so the red focus ring
-/// sits on the outer container edge (never inside it), regardless of whether
-/// a prefix icon is present.
-class MoboFormField extends StatefulWidget {
+/// Draws the label, a filled box and any error under the box. [validator] gets
+/// the current text of [controller], including text set from code. A [maxLines]
+/// above 1 makes the box that many lines tall and uses the multiline keyboard.
+class MoboFormField extends StatelessWidget {
   final String label;
   final bool isRequired;
   final TextEditingController controller;
@@ -20,7 +19,13 @@ class MoboFormField extends StatefulWidget {
   final String? Function(String?)? validator;
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onFieldSubmitted;
-  final dynamic prefixIcon;
+  final IconData? prefixIcon;
+
+  /// Text shown before the value, such as a currency symbol.
+  ///
+  /// Unlike [InputDecoration.prefixText] it stays visible while the field is
+  /// empty and unfocused. It is not drawn when there is a [prefixIcon].
+  final String? prefixText;
   final Widget? suffixWidget;
   final bool readOnly;
   final VoidCallback? onTap;
@@ -40,168 +45,80 @@ class MoboFormField extends StatefulWidget {
     this.onChanged,
     this.onFieldSubmitted,
     this.prefixIcon,
+    this.prefixText,
     this.suffixWidget,
     this.readOnly = false,
     this.onTap,
   });
 
   @override
-  State<MoboFormField> createState() => _MoboFormFieldState();
-}
-
-class _MoboFormFieldState extends State<MoboFormField> {
-  late final FocusNode _focusNode;
-  bool _isFocused = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _focusNode = FocusNode();
-    _focusNode.addListener(_onFocusChange);
-  }
-
-  void _onFocusChange() {
-    setState(() => _isFocused = _focusNode.hasFocus);
-  }
-
-  @override
-  void dispose() {
-    _focusNode.removeListener(_onFocusChange);
-    _focusNode.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildLabel(),
-        const SizedBox(height: 8),
-        _buildInput(),
-      ],
-    );
-  }
-
-  Widget _buildLabel() {
-    return Text.rich(
-      TextSpan(
-        text: widget.label,
-        style: GoogleFonts.manrope(
-          fontSize: 16,
-          fontWeight: FontWeight.normal,
-          color: widget.isDark ? Colors.white : AppTheme.textPrimary,
-        ),
-        children: widget.isRequired
-            ? const [
-                TextSpan(
-                  text: ' *',
-                  style: TextStyle(
-                    color: StatusColors.red,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ]
-            : null,
-      ),
-    );
-  }
-
-  Widget _buildInput() {
-    final hasPrefixIcon = widget.prefixIcon != null;
-    final isMultiline = widget.maxLines > 1;
-
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
-      // Single-line fields are pinned to 50 px — same as MoboDateField —
-      // so both sit at equal height when placed side-by-side in a Row.
-      constraints: isMultiline
-          ? const BoxConstraints()
-          : const BoxConstraints(minHeight: 50, maxHeight: 50),
-      decoration: BoxDecoration(
-        color: widget.isDark ? Colors.grey[850] : AppTheme.inputFill,
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        border: Border.all(
-          color: _isFocused ? primaryColor : Colors.transparent,
-          width: 1.5,
-        ),
-      ),
-      child: Stack(
-        alignment: Alignment.centerRight,
-        children: [
-          TextFormField(
-            focusNode: _focusNode,
-            controller: widget.controller,
-            maxLines: widget.maxLines,
-            minLines: widget.maxLines > 1 ? widget.maxLines : 1,
-            readOnly: widget.readOnly,
-            onTap: widget.onTap,
-            onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
-            keyboardType:
-                widget.maxLines > 1 ? TextInputType.multiline : widget.keyboardType,
-            textInputAction: widget.textInputAction,
-            onChanged: widget.onChanged,
-            onFieldSubmitted: widget.onFieldSubmitted,
-            cursorColor: primaryColor,
-            textAlignVertical:
-                isMultiline ? null : TextAlignVertical.center,
-            style: GoogleFonts.manrope(
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-              color: widget.isDark ? Colors.white : Colors.black87,
-            ),
-            decoration: InputDecoration(
-              isDense: !isMultiline,
-              hintText: widget.hintText,
-              hintStyle: GoogleFonts.manrope(
-                fontSize: 16,
-                fontWeight: FontWeight.w400,
-                color: widget.isDark ? Colors.grey[400] : Colors.grey[600],
-                fontStyle: FontStyle.italic,
+    return LabeledField(
+      label: label,
+      isRequired: isRequired,
+      child: FormField<String>(
+        // The FormField's own value misses text written straight to the
+        // controller, such as a loaded record or a scanned barcode.
+        validator: validator == null
+            ? null
+            : (_) => validator!(controller.text),
+        // Clears an error as soon as the text is valid, not at the next save.
+        autovalidateMode: AutovalidateMode.onUserInteractionIfError,
+        builder: (field) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: controller,
+              minLines: maxLines,
+              maxLines: maxLines,
+              readOnly: readOnly,
+              onTap: onTap,
+              onTapOutside: (_) =>
+                  FocusManager.instance.primaryFocus?.unfocus(),
+              keyboardType: maxLines > 1
+                  ? TextInputType.multiline
+                  : keyboardType,
+              textInputAction: textInputAction,
+              onChanged: (value) {
+                field.didChange(value);
+                onChanged?.call(value);
+              },
+              onSubmitted: onFieldSubmitted,
+              cursorColor: AppTheme.primaryColor,
+              style: AppTheme.fieldValueStyle(isDark),
+              decoration: AppTheme.fieldDecoration(
+                isDark,
+                hintText: hintText,
+                prefixIcon: _buildPrefix(),
+                suffixIcon: suffixWidget,
+                hasError: field.hasError,
               ),
-              prefixIcon: hasPrefixIcon
-                  ? Padding(
-                      padding:
-                          const EdgeInsets.only(left: 16, right: 12),
-                      child: HugeIcon(
-                        icon: widget.prefixIcon,
-                        color: widget.isDark
-                            ? Colors.grey[400]!
-                            : Colors.grey[600]!,
-                        size: 20,
-                      ),
-                    )
-                  : null,
-              prefixIconConstraints:
-                  const BoxConstraints(minWidth: 0, minHeight: 0),
-              suffixIcon: isMultiline ? null : widget.suffixWidget,
-              border: InputBorder.none,
-              enabledBorder: InputBorder.none,
-              focusedBorder: InputBorder.none,
-              errorBorder: InputBorder.none,
-              focusedErrorBorder: InputBorder.none,
-              contentPadding: isMultiline
-                  ? EdgeInsets.only(
-                      left: hasPrefixIcon ? 0 : 16,
-                      right: widget.suffixWidget != null ? 48 : 16,
-                      top: 16,
-                      bottom: 16,
-                    )
-                  : EdgeInsets.symmetric(
-                      horizontal: hasPrefixIcon ? 0 : 16,
-                      vertical: 16,
-                    ),
             ),
-            validator: widget.validator,
-          ),
-          if (widget.suffixWidget != null && isMultiline)
-            Positioned(
-              top: 0,
-              right: 0,
-              child: widget.suffixWidget!,
-            ),
-        ],
+            if (field.hasError) FieldError(field.errorText!),
+          ],
+        ),
       ),
     );
+  }
+
+  /// The leading [prefixIcon] or [prefixText], if any.
+  Widget? _buildPrefix() {
+    final color = AppTheme.fieldIconColor(isDark);
+    if (prefixIcon != null) {
+      return Padding(
+        padding: const EdgeInsets.all(8),
+        child: Icon(prefixIcon, size: 22, color: color),
+      );
+    }
+    if (prefixText != null) {
+      return Padding(
+        padding: const EdgeInsets.only(left: 16, right: 4),
+        child: Text(
+          prefixText!,
+          style: AppTheme.fieldValueStyle(isDark).copyWith(color: color),
+        ),
+      );
+    }
+    return null;
   }
 }

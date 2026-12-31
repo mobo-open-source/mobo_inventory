@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:hugeicons/hugeicons.dart';
 import 'package:provider/provider.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hugeicons/hugeicons.dart';
 import '../../../core/theme/app_theme.dart';
 import '../providers/dashboard_provider.dart';
 import '../widgets/dashboard_stat_card.dart';
@@ -14,6 +14,7 @@ import '../widgets/today_activities_list.dart';
 import '../widgets/operations_today_summary.dart';
 import '../widgets/replenishment_needs_list.dart';
 import '../../../core/routing/app_routes.dart';
+import '../../../core/routing/refresh_on_tab_enter.dart';
 import '../../profile/providers/profile_provider.dart';
 import '../../company/providers/company_provider.dart';
 import '../../replenishment/providers/replenishment_provider.dart';
@@ -22,11 +23,10 @@ import '../../../core/services/session_service.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../core/services/error_manager.dart';
 
-/// Main dashboard screen providing a business overview with key metrics and activities.
-/// The main dashboard screen providing a comprehensive overview of inventory operations.
+/// The Dashboard tab: overview counts, recent items, stock alerts and
+/// activities.
 ///
-/// Displays key performance indicators, recent activities, negative quant alerts,
-/// and replenishment needs. It serves as the primary entry point for the application.
+/// Shows only the sections the user may read in Odoo.
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
 
@@ -34,9 +34,11 @@ class DashboardScreen extends StatefulWidget {
   State<DashboardScreen> createState() => _DashboardScreenState();
 }
 
-class _DashboardScreenState extends State<DashboardScreen> {
-  /// Vertical gap between dashboard sections; each section's heading sits
-  /// 12px above its content.
+/// Loads the sections, and reloads them when the tab opens or the company or
+/// access rights change.
+class _DashboardScreenState extends State<DashboardScreen>
+    with RefreshOnTabEnter {
+  /// Vertical gap between dashboard sections.
   static const double _sectionGap = 24;
 
   late final CompanyProvider _companyProvider;
@@ -45,7 +47,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   /// The company scope the dashboard last loaded for (see [_scopeOf]).
   String? _companyScope;
 
-  /// Models the dashboard reads, and those Odoo said the user may not.
+  /// Models the dashboard reads.
   static const List<String> _readModels = [
     'stock.warehouse',
     'stock.location',
@@ -54,7 +56,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
     'mrp.production',
     'stock.warehouse.orderpoint',
   ];
+
+  /// The [_readModels] the user may not read.
   Set<String> _unreadable = const {};
+
+  @override
+  int get tabBranch => AccessRightsService.dashboardBranch;
+
+  /// Reloads every section, so records added in Odoo meanwhile show up.
+  @override
+  Future<void> onTabEntered() async =>
+      _fetchData(context.read<DashboardProvider>());
 
   @override
   void initState() {
@@ -83,10 +95,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (!_access.can(model, 'read')) model,
   };
 
-  /// Loads again when a model the dashboard skipped (the user could not
-  /// read it) becomes readable — rights granted in Odoo show up on the next
-  /// access refresh, e.g. when the app returns to the foreground. Losing a
-  /// right needs no reload: the cards for it are hidden on rebuild.
+  /// Reloads when a model the user could not read becomes readable.
+  ///
+  /// Losing a right needs no reload: its cards are hidden on rebuild.
   void _onAccessChanged() {
     if (!mounted) return;
     final unreadable = _unreadableModels();
@@ -95,8 +106,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (regained.isNotEmpty) context.read<DashboardProvider>().refreshAll();
   }
 
-  /// The selected and allowed companies every dashboard RPC runs in, or
-  /// null while there is no selection (signed out, or not loaded yet).
+  /// The selected and allowed companies, or null while none is selected.
   static String? _scopeOf(CompanyProvider company) {
     final selected = company.selectedCompanyId;
     if (selected == null) return null;
@@ -104,15 +114,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return '$selected:${allowed.join(',')}';
   }
 
-  /// Loads everything again once the company scope settles on a new value.
+  /// Reloads everything once the company scope settles on a new value.
   ///
-  /// Every count is taken in the session's company scope at the moment it
-  /// is sent. Right after sign-in the company list settles a moment after
-  /// the dashboard's own first load has gone out — still scoped to every
-  /// company the user may access — so the tiles showed, e.g., all three
-  /// warehouses and every company's deliveries instead of the selected
-  /// company's. Opening the company picker re-reads the companies too, and
-  /// can narrow the allowed ones the same way.
+  /// Each call uses the company scope of the moment it is sent. After sign-in
+  /// the company list may settle only after the first load has gone out, and
+  /// opening the company picker can narrow the allowed companies. Either way
+  /// the counts are for the old scope.
   void _onCompanyChanged() {
     if (!mounted) return;
     if (_companyProvider.isLoading || _companyProvider.isSwitching) return;
@@ -123,6 +130,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     context.read<DashboardProvider>().refreshAll();
   }
 
+  /// Loads every section and the user's profile.
   void _fetchData(DashboardProvider provider) {
     provider.fetchStats();
     provider.fetchRecentActivities(limit: 4);
@@ -140,10 +148,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     ]);
   }
 
-  /// Retries the AppBar's shared profile avatar and company selector too —
-  /// both only ever fetch once at app start, so a failed initial load (e.g.
-  /// the server being unreachable) otherwise leaves them permanently stuck
-  /// with no data, with no relation to whether the dashboard itself recovers.
+  /// Reloads the app bar's profile, and the companies when none are loaded.
+  ///
+  /// Without this, a company list that failed to load at app start would leave
+  /// the selector empty.
   Future<void> _retryProfileAndCompany() async {
     final profile = context.read<ProfileProvider>();
     final futures = <Future<void>>[profile.fetchUserProfile()];
@@ -212,7 +220,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
 
     if (provider.isLoading || !provider.hasLoadedData) {
-      // Auto-fetch if data is missing and not loading
+      // Nothing loaded and nothing on its way, e.g. after an account change.
       if (!provider.isLoading && provider.error == null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           _fetchData(provider);
@@ -233,8 +241,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       );
     }
 
-    // Each card only for users who may read what it counts — a user
-    // without Inventory rights has the Dashboard as their only tab.
+    // Each card is shown only to users who may read what it counts.
     final stats = provider.stats;
     final canReadPickings =
         stats.showPickings && _access.can('stock.picking', 'read');
@@ -242,21 +249,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (stats.showWarehouses && _access.can('stock.warehouse', 'read'))
         DashboardStatCard(
           title: 'Total Warehouses',
-          count: stats.totalWarehouses.toString(),
           icon: HugeIcons.strokeRoundedWarehouse,
+          count: stats.totalWarehouses.toString(),
           color: theme.primaryColor,
-          subtitle: 'manage your company warehouse',
+          subtitle: 'Manage your company warehouses',
           onTap: () => context.pushNamed(AppRoutes.warehouseList),
         ),
-      // Odoo only has a Locations menu with its "Storage Locations" setting
-      // on.
       if (stats.showLocations && _access.can('stock.location', 'read'))
         DashboardStatCard(
           title: 'Locations',
-          count: stats.totalLocations.toString(),
           icon: HugeIcons.strokeRoundedLocation01,
+          count: stats.totalLocations.toString(),
           color: StatusColors.blue,
-          subtitle: 'manage warehouse locations',
+          subtitle: 'Manage warehouse locations',
           onTap: () => context.pushNamed(
             AppRoutes.locationList,
             extra: {'title': 'Locations'},
@@ -265,47 +270,45 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (canReadPickings) ...[
         DashboardStatCard(
           title: 'Delivery Orders',
+          icon: HugeIcons.strokeRoundedDeliveryTruck01,
           count: stats.deliveryOrders.toString(),
           subtitle: 'To Process',
-          icon: HugeIcons.strokeRoundedDeliveryTruck01,
           color: StatusColors.orange,
           onTap: () => context.pushNamed(AppRoutes.deliveryList),
         ),
         DashboardStatCard(
           title: 'Receipts',
+          icon: HugeIcons.strokeRoundedPackageReceive,
           count: stats.receipts.toString(),
           subtitle: 'To Process',
-          icon: HugeIcons.strokeRoundedPackageReceive,
           color: StatusColors.green,
           onTap: () => context.pushNamed(AppRoutes.receiptList),
         ),
         DashboardStatCard(
           title: 'Internal Transfers',
+          icon: HugeIcons.strokeRoundedArrowDataTransferHorizontal,
           count: stats.internalTransfers.toString(),
           subtitle: 'To Process',
-          icon: HugeIcons.strokeRoundedArrowDataTransferHorizontal,
           color: theme.primaryColor,
           onTap: () => context.pushNamed(AppRoutes.internalTransferList),
         ),
-        // Point of Sale's pickings, apart from Delivery Orders as in Odoo's
-        // Inventory Overview; only with Point of Sale installed.
+        // Kept apart from Delivery Orders, as in Odoo's Inventory Overview.
         if (stats.showPosOrders)
           DashboardStatCard(
             title: 'PoS Orders',
+            icon: HugeIcons.strokeRoundedStore01,
             count: stats.posOrders.toString(),
             subtitle: 'To Process',
-            icon: HugeIcons.strokeRoundedCashier,
             color: StatusColors.blue,
             onTap: () => context.pushNamed(AppRoutes.posOrderList),
           ),
       ],
-      // Only with the Manufacturing (`mrp`) module installed.
       if (stats.showManufacturing && _access.can('mrp.production', 'read'))
         DashboardStatCard(
           title: 'Manufacturing Orders',
+          icon: HugeIcons.strokeRoundedFactory,
           count: stats.manufacturingOrders.toString(),
           subtitle: '${stats.readyToProduce} Ready',
-          icon: HugeIcons.strokeRoundedFactory,
           color: StatusColors.green,
           onTap: () => context.pushNamed(AppRoutes.manufacturingList),
         ),
@@ -326,7 +329,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         ),
 
-        if (statCards.isNotEmpty) ...[
+        if (statCards.isNotEmpty)
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             sliver: SliverToBoxAdapter(
@@ -341,35 +344,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       color: isDark ? Colors.white : AppTheme.textPrimary,
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Key metrics at a glance',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: isDark ? Colors.grey[400] : Colors.grey[600],
-                    ),
-                  ),
                   const SizedBox(height: 12),
+                  DashboardStatCard.rows(statCards),
                 ],
               ),
             ),
           ),
-          SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            sliver: SliverLayoutBuilder(
-              builder: (context, constraints) {
-                return SliverGrid(
-                  gridDelegate: DashboardStatCard.gridDelegate(
-                    context,
-                    constraints.crossAxisExtent,
-                    itemCount: statCards.length,
-                  ),
-                  delegate: SliverChildListDelegate(statCards),
-                );
-              },
-            ),
-          ),
-        ],
 
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(16, _sectionGap, 16, 0),
@@ -377,7 +357,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: Consumer<LastOpenedProvider>(
               builder: (context, lastOpenedProvider, _) {
                 return RecentItemsWidget(
-                  // Only items the user may still open.
                   recentItems: lastOpenedProvider.items
                       .where((item) => item.canOpen(_access))
                       .toList(),
@@ -424,8 +403,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
               child: ReplenishmentNeedsList(
                 items: provider.replenishmentNeeds,
                 isLoading: provider.isLoadingReplenishment,
-                // No "See all": it would open the Replenish tab, which needs
-                // `isBranchVisible(replenishmentBranch)` if ever added.
+                // A "See all" would open the Replenish tab, which not every
+                // user can see.
                 onSeeAll: null,
               ),
             ),

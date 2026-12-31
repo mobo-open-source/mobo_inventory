@@ -4,6 +4,7 @@ import 'package:shimmer/shimmer.dart';
 import '../providers/last_opened_provider.dart';
 import '../../../core/theme/app_theme.dart';
 
+/// The dashboard's Continue Working On section: up to five recent items.
 class RecentItemsWidget extends StatelessWidget {
   final List<LastOpenedItem> recentItems;
   final bool isLoading;
@@ -58,8 +59,8 @@ class RecentItemsWidget extends StatelessWidget {
   }
 
   Widget _buildRecentItemShimmer() {
-    final shimmerBase = isDark ? Colors.grey[800]! : Colors.grey[300]!;
-    final shimmerHighlight = isDark ? Colors.grey[700]! : Colors.grey[100]!;
+    final shimmerBase = AppTheme.shimmerBase(isDark);
+    final shimmerHighlight = AppTheme.shimmerHighlight(isDark);
 
     return Shimmer.fromColors(
       baseColor: shimmerBase,
@@ -194,7 +195,7 @@ class RecentItemsWidget extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.bold,
-                  color: isDark ? Colors.white : AppTheme.textPrimary,
+                  color: AppTheme.primaryColor,
                 ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,

@@ -7,10 +7,8 @@ import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/routing/app_routes.dart';
 
-/// An introductory onboarding screen shown to new users.
-///
-/// Displays a carousel of informative slides highlighting key app features
-/// and provides a clear call-to-action to begin using the application.
+/// Introduction shown before the first sign-in: a carousel of the app's main
+/// features and a button to begin.
 class GetStartedScreen extends StatefulWidget {
   const GetStartedScreen({super.key});
 
@@ -18,10 +16,12 @@ class GetStartedScreen extends StatefulWidget {
   State<GetStartedScreen> createState() => _GetStartedScreenState();
 }
 
+/// Keeps the current slide in step with its title and description.
 class _GetStartedScreenState extends State<GetStartedScreen> {
+  /// Returns the slide image for this platform; iOS has its own set.
   String _getImagePath(String baseName) {
     if (Platform.isIOS) {
-      return 'assets/images/getstarted/ios${baseName}.jpg';
+      return 'assets/images/getstarted/ios$baseName.jpg';
     }
     return 'assets/images/getstarted/$baseName.jpg';
   }
@@ -49,6 +49,7 @@ class _GetStartedScreenState extends State<GetStartedScreen> {
 
   int currentIndex = 0;
 
+  /// Records that this screen was seen, so it is not shown again.
   Future<void> _markGetStartedSeen() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('hasSeenGetStarted', true);

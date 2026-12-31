@@ -13,19 +13,26 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import '../../../shared/widgets/dialogs/common_dialog.dart';
 import '../../../shared/widgets/empty_state.dart';
+import '../../../core/exceptions/odoo_error_mapper.dart';
+import '../../../core/odoo/odoo_datetime.dart';
 import '../../../core/services/odoo_session_manager.dart';
 import '../../../shared/widgets/snackbars/custom_snackbar.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/inventory_product.dart';
 import '../providers/inventory_product_provider.dart';
+import '../services/inventory_product_service.dart';
 import '../../../main.dart';
 import 'package:provider/provider.dart';
 import '../../dashboard/providers/last_opened_provider.dart';
 import '../../../core/routing/app_routes.dart';
 import '../../../core/utils/base64_utils.dart';
+import '../../../shared/widgets/section_heading_divider.dart';
 import '../utils/inventory_access.dart';
 
-/// Screen displaying comprehensive details for a single inventory product, including pricing and stock metrics.
+/// Shows one product variant: its prices, stock, logistics and description.
+///
+/// Pops `true` when the product was edited or archived here, so the list
+/// reloads.
 class InventoryProductDetailScreen extends StatefulWidget {
   final int productId;
 
@@ -36,13 +43,19 @@ class InventoryProductDetailScreen extends StatefulWidget {
       _InventoryProductDetailScreenState();
 }
 
+/// Holds the loaded product and the extra fields the screen shows.
 class _InventoryProductDetailScreenState
     extends State<InventoryProductDetailScreen>
     with SingleTickerProviderStateMixin {
   bool _isLoading = true;
   String? _error;
   InventoryProduct? _product;
+
+  /// Whether the product was changed here and the list needs a reload.
   bool _updated = false;
+
+  /// True from the confirmation dialog until Odoo has answered.
+  bool _togglingArchive = false;
 
   double? _salePrice;
 
@@ -50,7 +63,6 @@ class _InventoryProductDetailScreenState
   double? _standardPrice;
   double? _weight;
   double? _volume;
-  String? _dimensions;
   double? _leadTime;
 
   String? _createDate;
@@ -83,13 +95,48 @@ class _InventoryProductDetailScreenState
     super.dispose();
   }
 
+  /// The fields to read: those the screen shows, without the ones this server
+  /// lacks (`taxes_id` needs the Invoicing app, `sale_delay` the Sales app).
+  ///
+  /// Reading every field instead would fail for a user who may not read one of
+  /// them, and would fetch the photo in every size.
+  Future<List<String>> _readableFields() async {
+    final definitions = await OdooSessionManager.callKwWithCompany({
+      'model': 'product.product',
+      'method': 'fields_get',
+      'args': [],
+      'kwargs': {
+        'attributes': ['type'],
+      },
+    });
+    const wanted = [
+      ...InventoryProductService.listFields,
+      'avg_cost',
+      'total_value',
+      'list_price',
+      'currency_id',
+      'taxes_id',
+      'image_1920',
+      'weight',
+      'volume',
+      'sale_delay',
+      'create_date',
+      'description_sale',
+      'active',
+    ];
+    if (definitions is! Map) return wanted;
+    return wanted.where(definitions.containsKey).toList();
+  }
+
+  /// Loads the product with its currency and taxes, and adds it to the recently
+  /// opened items.
   Future<void> _load() async {
     setState(() {
       _isLoading = true;
       _error = null;
     });
     try {
-      final fields = [];
+      final fields = await _readableFields();
 
       final result = await OdooSessionManager.callKwWithCompany({
         'model': 'product.product',
@@ -168,14 +215,13 @@ class _InventoryProductDetailScreenState
             _imageBytes = img;
             _salePrice = toDouble(map['list_price']);
 
-            _currencySymbol = currencySym ?? '\$';
+            _currencySymbol = currencySym;
             _standardPrice = toDouble(map['standard_price']);
             _weight = toDouble(map['weight']);
             _volume = toDouble(map['volume']);
-            _dimensions = map['dimensions']?.toString();
             _leadTime = toDouble(map['sale_delay']);
 
-            _createDate = map['create_date']?.toString();
+            _createDate = displayOdooDateTime(map['create_date']);
 
             _taxNames = taxes;
             _descriptionSale = map['description_sale'] is String
@@ -197,68 +243,114 @@ class _InventoryProductDetailScreenState
           }
         }
       } else {
-        if (mounted)
+        if (mounted) {
           setState(() {
             _error = 'Product not found';
             _isLoading = false;
           });
+        }
       }
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(() {
-          _error = 'Failed to load: $e';
+          _error = OdooErrorMapper.toUserMessage(e);
           _isLoading = false;
         });
-    }
-  }
-
-  Future<void> _onArchiveProduct() async {
-    final confirmed = await CommonDialog.confirm(
-      context,
-      title: 'Archive Product?',
-      message:
-          'Are you sure you want to archive this product? It will be hidden from standard views.',
-      confirmText: 'Archive',
-      cancelText: 'Cancel',
-      destructive: true,
-      icon: HugeIcons.strokeRoundedArchive,
-      topIconCentered: true,
-    );
-
-    if (confirmed == true) {
-      try {
-        await OdooSessionManager.callKwWithCompany({
-          'model': 'product.product',
-          'method': 'write',
-          'args': [
-            [widget.productId],
-            {'active': false},
-          ],
-          'kwargs': {},
-        });
-        if (!mounted) return;
-        // Refresh the product list so the archived product disappears.
-        context.read<InventoryProductProvider>().fetchProducts(
-          forceRefresh: true,
-        );
-        // The snackbar is a dialog route, so pop this screen first and show
-        // it on the root navigator; otherwise the pop would close the snackbar.
-        context.pop(true);
-        final targetContext = navigatorKey.currentContext;
-        if (targetContext != null && targetContext.mounted) {
-          CustomSnackbar.showSuccess(
-            targetContext,
-            'Product archived successfully',
-          );
-        }
-      } catch (e) {
-        if (mounted) {
-          CustomSnackbar.showError(context, 'Failed to archive product: $e');
-        }
       }
     }
   }
 
+  /// Archives the product, or unarchives it when it is archived already.
+  ///
+  /// This takes several Odoo calls, so the user may leave the screen before it
+  /// ends. A `context.pop` would then find nothing to pop and throw a GoError.
+  /// The outcome is therefore shown on the root navigator, and the screen is
+  /// closed only while it is still the page on top.
+  Future<void> _onToggleArchive() async {
+    // A second tap must not start another archive on top of this one.
+    if (_togglingArchive) return;
+    _togglingArchive = true;
+
+    final archiving = _active;
+    final route = ModalRoute.of(context);
+    final products = context.read<InventoryProductProvider>();
+
+    try {
+      final confirmed = await CommonDialog.confirm(
+        context,
+        title: archiving ? 'Archive Product?' : 'Unarchive Product?',
+        message: archiving
+            ? 'Are you sure you want to archive this product? It will be hidden from standard views.'
+            : 'Are you sure you want to unarchive this product? It will show in the standard views again.',
+        confirmText: archiving ? 'Archive' : 'Unarchive',
+        cancelText: 'Cancel',
+        destructive: archiving,
+        icon: archiving
+            ? HugeIcons.strokeRoundedArchive
+            : HugeIcons.strokeRoundedUnarchive03,
+        topIconCentered: true,
+      );
+      if (confirmed != true) return;
+
+      await InventoryProductService.setVariantArchived(
+        widget.productId,
+        archived: archiving,
+      );
+    } catch (e) {
+      // Odoo refuses some archives with a UserError, e.g. a product in an open
+      // POS session. Its message goes in a dialog, as a snackbar cuts it off.
+      final rootContext = navigatorKey.currentContext;
+      if (rootContext != null && rootContext.mounted) {
+        await showDialog<void>(
+          context: rootContext,
+          builder: (dialogContext) => CommonDialog(
+            title: archiving
+                ? 'Cannot Archive Product'
+                : 'Cannot Unarchive Product',
+            message: OdooErrorMapper.toUserMessage(e),
+            icon: Icons.error_outline,
+            topIconCentered: true,
+            primaryLabel: 'OK',
+            onPrimary: () => Navigator.of(dialogContext).pop(),
+          ),
+        );
+      }
+      return;
+    } finally {
+      _togglingArchive = false;
+    }
+
+    // The list reloads on this `true` result.
+    if (mounted && (route?.isCurrent ?? false) && context.canPop()) {
+      context.pop(true);
+    } else {
+      // No result will reach the list, so reload it from here.
+      products.fetchProducts(forceRefresh: true);
+      if (products.selectedGroupBy != null) products.fetchGroupSummary();
+      if (mounted) {
+        setState(() {
+          _active = !archiving;
+          _updated = true;
+        });
+      }
+    }
+
+    // The snackbar is a dialog route: shown before the pop, it would be the
+    // route the pop closes.
+    final rootContext = navigatorKey.currentContext;
+    if (rootContext != null && rootContext.mounted) {
+      CustomSnackbar.showSuccess(
+        rootContext,
+        archiving
+            ? 'Product archived successfully'
+            : 'Product unarchived successfully',
+      );
+    }
+  }
+
+  /// Shows the product's barcode, with a button to print it.
+  ///
+  /// A product without one gets a QR code of its reference or name.
   void _showBarcodeGeneratorDialog() {
     if (_product == null) return;
     final code = _product!.barcode ?? _product!.defaultCode ?? _product!.name;
@@ -351,6 +443,7 @@ class _InventoryProductDetailScreenState
     );
   }
 
+  /// The text summary that is shared by email, WhatsApp or the share sheet.
   String _generateProductShareText() {
     final p = _product!;
     final buffer = StringBuffer();
@@ -388,13 +481,40 @@ class _InventoryProductDetailScreenState
     return buffer.toString();
   }
 
+  /// Where the iOS share sheet anchors on an iPad, which fails without it.
+  ///
+  /// The whole screen is a valid, non-zero rectangle on every device.
+  Rect? _shareOrigin() {
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return null;
+    return box.localToGlobal(Offset.zero) & box.size;
+  }
+
+  /// Opens [uri] in another app; false when nothing could handle it.
+  ///
+  /// Do not ask `canLaunchUrl` first. It answers false for any scheme missing
+  /// from LSApplicationQueriesSchemes in Info.plist (iOS) or from the
+  /// manifest's `<queries>` (Android 11+), even when the app is installed.
+  Future<bool> _launchExternal(Uri uri) async {
+    try {
+      return await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Shares the product through the system's share sheet.
   Future<void> _shareViaSystem() async {
-    if (_product == null) return;
+    if (_product == null || !mounted) return;
     try {
       final text = _generateProductShareText();
+      // Let the share dialog finish closing before the native sheet opens.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
       await Share.share(
         text,
         subject: 'Product Information: ${_product!.name}',
+        sharePositionOrigin: _shareOrigin(),
       );
     } catch (e) {
       if (mounted) {
@@ -403,45 +523,31 @@ class _InventoryProductDetailScreenState
     }
   }
 
+  /// Opens a prefilled email, or the share sheet when there is no mail app.
   Future<void> _shareViaEmail() async {
     if (_product == null) return;
-    try {
-      final subject = Uri.encodeComponent(
-        'Product Information: ${_product!.name}',
-      );
-      final body = Uri.encodeComponent(_generateProductShareText());
-      final emailUrl = 'mailto:?subject=$subject&body=$body';
-      final uri = Uri.parse(emailUrl);
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri);
-      } else {
-        await _shareViaSystem();
-      }
-    } catch (e) {
-      if (mounted) {
-        CustomSnackbar.showError(context, 'Failed to open email app: $e');
-      }
-    }
+    final subject = Uri.encodeComponent(
+      'Product Information: ${_product!.name}',
+    );
+    final body = Uri.encodeComponent(_generateProductShareText());
+    final opened = await _launchExternal(
+      Uri.parse('mailto:?subject=$subject&body=$body'),
+    );
+    if (!opened) await _shareViaSystem();
   }
 
+  /// Opens WhatsApp with the summary, or the share sheet when it isn't
+  /// installed.
   Future<void> _shareViaWhatsApp() async {
     if (_product == null) return;
-    try {
-      final text = Uri.encodeComponent(_generateProductShareText());
-      final whatsappUrl = 'whatsapp://send?text=$text';
-      final uri = Uri.parse(whatsappUrl);
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri);
-      } else {
-        await _shareViaSystem();
-      }
-    } catch (e) {
-      if (mounted) {
-        CustomSnackbar.showError(context, 'Failed to open WhatsApp: $e');
-      }
-    }
+    final text = Uri.encodeComponent(_generateProductShareText());
+    final opened = await _launchExternal(
+      Uri.parse('whatsapp://send?text=$text'),
+    );
+    if (!opened) await _shareViaSystem();
   }
 
+  /// Asks how to share the product.
   void _showShareDialog() {
     if (_product == null) return;
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -458,7 +564,7 @@ class _InventoryProductDetailScreenState
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              'Choose how you want to share "${name}"',
+              'Choose how you want to share "$name"',
               textAlign: TextAlign.center,
               style: TextStyle(color: isDark ? Colors.white70 : Colors.black54),
             ),
@@ -469,9 +575,7 @@ class _InventoryProductDetailScreenState
                 _ShareAction(
                   label: 'Email',
                   icon: Icons.email_outlined,
-                  background: (isDark
-                      ? Colors.white.withOpacity(0.06)
-                      : StatusColors.blue.withValues(alpha: 0.1)),
+                  background: StatusColors.blue.withValues(alpha: 0.1),
                   iconColor: StatusColors.blue,
                   onTap: () async {
                     context.pop();
@@ -481,9 +585,7 @@ class _InventoryProductDetailScreenState
                 _ShareAction(
                   label: 'WhatsApp',
                   faIcon: FontAwesomeIcons.whatsapp,
-                  background: (isDark
-                      ? Colors.white.withOpacity(0.06)
-                      : StatusColors.green.withValues(alpha: 0.1)),
+                  background: StatusColors.green.withValues(alpha: 0.1),
                   iconColor: StatusColors.green,
                   onTap: () async {
                     context.pop();
@@ -493,9 +595,7 @@ class _InventoryProductDetailScreenState
                 _ShareAction(
                   label: 'More',
                   icon: Icons.share,
-                  background: (isDark
-                      ? Colors.white.withOpacity(0.06)
-                      : StatusColors.orange.withValues(alpha: 0.1)),
+                  background: StatusColors.orange.withValues(alpha: 0.1),
                   iconColor: StatusColors.orange,
                   onTap: () async {
                     context.pop();
@@ -513,238 +613,257 @@ class _InventoryProductDetailScreenState
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final primaryColor = Theme.of(context).primaryColor;
-    // Edit / Archive only for users Odoo lets write products.
     final access = InventoryAccess.watch(context);
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          'Product Details',
-          style: TextStyle(
-            color: isDark ? Colors.white : Colors.black,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        backgroundColor: isDark ? Colors.grey[900] : Colors.white,
-        elevation: 0,
-        leading: IconButton(
-          icon: Icon(
-            HugeIcons.strokeRoundedArrowLeft01,
-            color: isDark ? Colors.white : Colors.black,
-          ),
-          onPressed: () => context.pop(_updated),
-        ),
-        actions: [
-          if (access.canEditProducts)
-            IconButton(
-              tooltip: 'Edit Product',
-              onPressed: _product == null
-                  ? null
-                  : () async {
-                      final res = await context.pushNamed<bool>(
-                        AppRoutes.inventoryProductEdit,
-                        extra: {'productId': widget.productId},
-                      );
-                      if (res == true && mounted) {
-                        CustomSnackbar.showSuccess(
-                          context,
-                          'Product updated successfully',
-                        );
-                        await _load();
-                        setState(() {
-                          _updated = true;
-                        });
-                      }
-                    },
-              icon: Icon(
-                HugeIcons.strokeRoundedPencilEdit02,
-                color: Theme.of(context).brightness == Brightness.dark
-                    ? Colors.grey[400]
-                    : Colors.grey[600],
-              ),
+    // After an edit, system back returns the same result as the app bar arrow,
+    // so the list reloads.
+    return PopScope(
+      canPop: !_updated,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        context.pop(_updated);
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(
+            'Product Details',
+            style: TextStyle(
+              color: isDark ? Colors.white : Colors.black,
+              fontWeight: FontWeight.bold,
             ),
-
-          PopupMenuButton<String>(
-            enabled: !_isLoading && _product != null,
-            position: PopupMenuPosition.under,
+          ),
+          backgroundColor: isDark ? Colors.grey[900] : Colors.white,
+          elevation: 0,
+          leading: IconButton(
             icon: Icon(
-              Icons.more_vert,
-              color:
-                  (Theme.of(context).brightness == Brightness.dark
-                          ? Colors.grey[400]
-                          : Colors.grey[600])
-                      ?.withOpacity(_isLoading ? 0.4 : 1.0),
-              size: 22,
+              HugeIcons.strokeRoundedArrowLeft01,
+              color: isDark ? Colors.white : Colors.black,
             ),
-            itemBuilder: (context) => [
-              _menuItem(
-                value: 'share_product',
-                label: 'Share Product',
-                icon: HugeIcons.strokeRoundedShare08,
-                isDark: isDark,
+            onPressed: () => context.pop(_updated),
+          ),
+          actions: [
+            if (access.canEditProducts)
+              IconButton(
+                tooltip: 'Edit Product',
+                onPressed: _product == null
+                    ? null
+                    : () async {
+                        final res = await context.pushNamed<bool>(
+                          AppRoutes.inventoryProductEdit,
+                          extra: {'productId': widget.productId},
+                        );
+                        if (res == true && context.mounted) {
+                          CustomSnackbar.showSuccess(
+                            context,
+                            'Product updated successfully',
+                          );
+                          _updated = true;
+                          await _load();
+                        }
+                      },
+                icon: Icon(
+                  HugeIcons.strokeRoundedPencilEdit02,
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? Colors.grey[400]
+                      : Colors.grey[600],
+                ),
               ),
-              _menuItem(
-                value: 'generate_barcode',
-                label: 'Generate Barcode',
-                icon: HugeIcons.strokeRoundedBarCode01,
-                isDark: isDark,
+
+            PopupMenuButton<String>(
+              enabled: !_isLoading && _product != null,
+              position: PopupMenuPosition.under,
+              icon: Icon(
+                Icons.more_vert,
+                color:
+                    (Theme.of(context).brightness == Brightness.dark
+                            ? Colors.grey[400]
+                            : Colors.grey[600])
+                        ?.withValues(alpha: _isLoading ? 0.4 : 1.0),
+                size: 22,
               ),
-              if (access.canArchiveProducts)
+              itemBuilder: (context) => [
                 _menuItem(
-                  value: 'archive_product',
-                  label: 'Archive Product',
-                  icon: HugeIcons.strokeRoundedArchive,
+                  value: 'share_product',
+                  label: 'Share Product',
+                  icon: HugeIcons.strokeRoundedShare08,
                   isDark: isDark,
                 ),
-            ],
-            onSelected: (value) async {
-              switch (value) {
-                case 'share_product':
-                  _showShareDialog();
-                  break;
-                case 'generate_barcode':
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    _showBarcodeGeneratorDialog();
-                  });
-                  break;
-                case 'archive_product':
-                  _onArchiveProduct();
-                  break;
-              }
-            },
-          ),
-        ],
-      ),
-      body: _isLoading
-          ? _buildShimmerLoading(isDark)
-          : _error != null
-          ? EmptyState(
-              title: 'Server Error',
-              subtitle:
-                  'Something went wrong while loading this product. Please try again.',
-              lottieAsset: 'assets/lotties/Error 404.json',
-              actionLabel: 'Retry',
-              onAction: _load,
-            )
-          : _product == null
-          ? const EmptyState(
-              title: 'Product Not Found',
-              subtitle: 'The requested product could not be found.',
-              lottieAsset: 'assets/lotties/empty ghost.json',
-            )
-          : FadeTransition(
-              opacity: _fadeAnimation,
-              child: RefreshIndicator(
-                onRefresh: _load,
-                child: SingleChildScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _buildHeaderAndMetrics(context, isDark),
-                      const SizedBox(height: 16),
-                      _buildSection(context, isDark, 'Pricing Information', [
-                        _buildInfoRow(
-                          isDark,
-                          'Sale Price',
-                          '${_currencySymbol ?? ''}${_salePrice?.toStringAsFixed(2) ?? '0.00'}',
-                          isCurrency: true,
-                        ),
-                        _buildInfoRow(
-                          isDark,
-                          'Cost',
-                          '${_currencySymbol ?? ''}${_standardPrice?.toStringAsFixed(2) ?? '0.00'}',
-                          isCurrency: true,
-                        ),
-                        _buildInfoRow(
-                          isDark,
-                          'Taxes',
-                          _taxNames.isEmpty ? 'None' : _taxNames.join(', '),
-                        ),
-                      ]),
-                      const SizedBox(height: 16),
-                      _buildSection(context, isDark, 'Inventory Information', [
-                        _buildInfoRow(
-                          isDark,
-                          'On Hand',
-                          '${_product!.qtyOnHand} ${_product!.uomName}',
-                        ),
-                        _buildInfoRow(
-                          isDark,
-                          'Available',
-                          '${_product!.qtyAvailable} ${_product!.uomName}',
-                          highlight: true,
-                        ),
-                        _buildInfoRow(
-                          isDark,
-                          'Incoming',
-                          '${_product!.qtyIncoming} ${_product!.uomName}',
-                        ),
-                        _buildInfoRow(
-                          isDark,
-                          'Outgoing',
-                          '${_product!.qtyOutgoing} ${_product!.uomName}',
-                        ),
-                      ]),
-                      const SizedBox(height: 16),
-                      _buildSection(context, isDark, 'Logistics Information', [
-                        _buildInfoRow(
-                          isDark,
-                          'Weight',
-                          _weight != null ? '$_weight kg' : 'N/A',
-                        ),
-                        _buildInfoRow(
-                          isDark,
-                          'Volume',
-                          _volume != null ? '$_volume m³' : 'N/A',
-                        ),
-                        if (_dimensions != null && _dimensions!.isNotEmpty)
-                          _buildInfoRow(isDark, 'Dimensions', _dimensions!),
-                        if (_leadTime != null)
+                _menuItem(
+                  value: 'generate_barcode',
+                  label: 'Generate Barcode',
+                  icon: HugeIcons.strokeRoundedBarCode01,
+                  isDark: isDark,
+                ),
+                if (access.canArchiveProducts)
+                  _menuItem(
+                    value: 'toggle_archive',
+                    label: _active ? 'Archive Product' : 'Unarchive Product',
+                    icon: _active
+                        ? HugeIcons.strokeRoundedArchive
+                        : HugeIcons.strokeRoundedUnarchive03,
+                    isDark: isDark,
+                  ),
+              ],
+              onSelected: (value) async {
+                switch (value) {
+                  case 'share_product':
+                    _showShareDialog();
+                    break;
+                  case 'generate_barcode':
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      _showBarcodeGeneratorDialog();
+                    });
+                    break;
+                  case 'toggle_archive':
+                    _onToggleArchive();
+                    break;
+                }
+              },
+            ),
+          ],
+        ),
+        body: _isLoading
+            ? _buildShimmerLoading(isDark)
+            : _error != null
+            ? EmptyState(
+                title: 'Server Error',
+                subtitle:
+                    'Something went wrong while loading this product. Please try again.',
+                lottieAsset: 'assets/lotties/Error 404.json',
+                actionLabel: 'Retry',
+                onAction: _load,
+              )
+            : _product == null
+            ? const EmptyState(
+                title: 'Product Not Found',
+                subtitle: 'The requested product could not be found.',
+                lottieAsset: 'assets/lotties/empty ghost.json',
+              )
+            : FadeTransition(
+                opacity: _fadeAnimation,
+                child: RefreshIndicator(
+                  onRefresh: _load,
+                  child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildHeaderAndMetrics(context, isDark),
+                        const SizedBox(height: 16),
+                        _buildSection(context, isDark, 'Pricing Information', [
                           _buildInfoRow(
                             isDark,
-                            'Lead Time',
-                            '${_leadTime!.toStringAsFixed(0)} days',
+                            'Sale Price',
+                            '${_currencySymbol ?? ''}${_salePrice?.toStringAsFixed(2) ?? '0.00'}',
+                            isCurrency: true,
                           ),
-                      ]),
-                      const SizedBox(height: 16),
-                      _buildSection(context, isDark, 'Description', [
-                        Text(
-                          _descriptionSale ?? 'No description available.',
-                          style: TextStyle(
-                            color: isDark ? Colors.grey[300] : Colors.grey[700],
-                            height: 1.5,
+                          _buildInfoRow(
+                            isDark,
+                            'Cost',
+                            '${_currencySymbol ?? ''}${_standardPrice?.toStringAsFixed(2) ?? '0.00'}',
+                            isCurrency: true,
                           ),
-                        ),
-                      ]),
-                      const SizedBox(height: 16),
-                      _buildSection(context, isDark, 'System Information', [
-                        _buildInfoRow(
+                          _buildInfoRow(
+                            isDark,
+                            'Taxes',
+                            _taxNames.isEmpty ? 'None' : _taxNames.join(', '),
+                          ),
+                        ]),
+                        const SizedBox(height: 16),
+                        _buildSection(
+                          context,
                           isDark,
-                          'Created',
-                          _createDate ?? 'Unknown',
+                          'Inventory Information',
+                          [
+                            _buildInfoRow(
+                              isDark,
+                              'On Hand',
+                              '${_product!.qtyOnHand} ${_product!.uomName}',
+                            ),
+                            _buildInfoRow(
+                              isDark,
+                              'Available',
+                              '${_product!.qtyAvailable} ${_product!.uomName}',
+                              highlight: true,
+                            ),
+                            _buildInfoRow(
+                              isDark,
+                              'Incoming',
+                              '${_product!.qtyIncoming} ${_product!.uomName}',
+                            ),
+                            _buildInfoRow(
+                              isDark,
+                              'Outgoing',
+                              '${_product!.qtyOutgoing} ${_product!.uomName}',
+                            ),
+                          ],
                         ),
-                        _buildInfoRow(
+                        const SizedBox(height: 16),
+                        _buildSection(
+                          context,
                           isDark,
-                          'ID',
-                          widget.productId.toString(),
+                          'Logistics Information',
+                          [
+                            _buildInfoRow(
+                              isDark,
+                              'Weight',
+                              _weight != null ? '$_weight kg' : 'N/A',
+                            ),
+                            _buildInfoRow(
+                              isDark,
+                              'Volume',
+                              _volume != null ? '$_volume m³' : 'N/A',
+                            ),
+                            if (_leadTime != null)
+                              _buildInfoRow(
+                                isDark,
+                                'Lead Time',
+                                '${_leadTime!.toStringAsFixed(0)} days',
+                              ),
+                          ],
                         ),
-                        _buildInfoRow(isDark, 'Active', _active ? 'Yes' : 'No'),
-                      ]),
-                      const SizedBox(height: 30),
-                    ],
+                        const SizedBox(height: 16),
+                        _buildSection(context, isDark, 'Description', [
+                          Text(
+                            _descriptionSale ?? 'No description available.',
+                            style: TextStyle(
+                              color: isDark
+                                  ? Colors.grey[300]
+                                  : Colors.grey[700],
+                              height: 1.5,
+                            ),
+                          ),
+                        ]),
+                        const SizedBox(height: 16),
+                        _buildSection(context, isDark, 'System Information', [
+                          _buildInfoRow(
+                            isDark,
+                            'Created',
+                            _createDate ?? 'Unknown',
+                          ),
+                          _buildInfoRow(
+                            isDark,
+                            'ID',
+                            widget.productId.toString(),
+                          ),
+                          _buildInfoRow(
+                            isDark,
+                            'Active',
+                            _active ? 'Yes' : 'No',
+                          ),
+                        ]),
+                        const SizedBox(height: 30),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
+      ),
     );
   }
 
   Widget _buildHeaderAndMetrics(BuildContext context, bool isDark) {
-    final theme = Theme.of(context);
-
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: AppTheme.panelDecoration(isDark),
@@ -759,7 +878,7 @@ class _InventoryProductDetailScreenState
     );
   }
 
-  /// A row of the "more options" menu: the action's icon, then its label.
+  /// An entry of the "more options" menu: an icon and its label.
   PopupMenuItem<String> _menuItem({
     required String value,
     required String label,
@@ -842,7 +961,7 @@ class _InventoryProductDetailScreenState
                   ),
                 ),
                 const SizedBox(height: 8),
-                _buildChip(isDark, _product!.categoryName, Icons.category),
+                _buildChip(isDark, _product!.categoryName),
                 const SizedBox(height: 4),
                 _buildChip(
                   isDark,
@@ -857,16 +976,18 @@ class _InventoryProductDetailScreenState
     );
   }
 
-  Widget _buildChip(bool isDark, String label, IconData icon) {
+  Widget _buildChip(bool isDark, String label, [IconData? icon]) {
     if (label.isEmpty) return const SizedBox.shrink();
     return Row(
       children: [
-        Icon(
-          icon,
-          size: 14,
-          color: isDark ? Colors.grey[400] : Colors.grey[600],
-        ),
-        const SizedBox(width: 4),
+        if (icon != null) ...[
+          Icon(
+            icon,
+            size: 14,
+            color: isDark ? Colors.grey[400] : Colors.grey[600],
+          ),
+          const SizedBox(width: 4),
+        ],
         Expanded(
           child: Text(
             label,
@@ -898,7 +1019,6 @@ class _InventoryProductDetailScreenState
             isDark,
             'Available',
             _product!.qtyAvailable.toStringAsFixed(0),
-            // Green with stock, red at zero (or below).
             _product!.qtyAvailable > 0 ? StatusColors.green : StatusColors.red,
             colorValue: true,
           ),
@@ -917,8 +1037,9 @@ class _InventoryProductDetailScreenState
     );
   }
 
-  /// A tile of the header's quick metrics. [color] is the tile's stroke; with
-  /// [colorValue] the value is drawn in it as well.
+  /// A tile of the header's quick metrics.
+  ///
+  /// [color] is the border colour; with [colorValue] the value has it too.
   Widget _buildMetricCard(
     bool isDark,
     String label,
@@ -984,7 +1105,7 @@ class _InventoryProductDetailScreenState
               color: isDark ? Colors.white : Colors.black87,
             ),
           ),
-          const SizedBox(height: 12),
+          const SectionHeadingDivider(bleed: 16),
           ...children,
         ],
       ),
@@ -1078,6 +1199,7 @@ class _InventoryProductDetailScreenState
   }
 }
 
+/// A sharing option: an icon tile with its label beneath.
 class _ShareAction extends StatelessWidget {
   final String label;
   final IconData? icon;
@@ -1097,9 +1219,8 @@ class _ShareAction extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Each action takes an equal share of the row, so the tiles shrink on
-    // narrow screens or large text instead of overflowing, and never grow
-    // past 64px on wide ones.
+    // Equal shares of the row, so the tiles shrink on narrow screens instead of
+    // overflowing. They stop growing at 64px.
     return Expanded(
       child: LayoutBuilder(
         builder: (context, constraints) {

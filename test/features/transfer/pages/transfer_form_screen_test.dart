@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hugeicons/hugeicons.dart';
 import 'package:mobo_inv_app/features/transfer/models/transfer_model.dart';
 import 'package:mobo_inv_app/features/transfer/pages/transfer_form_screen.dart';
 import 'package:mobo_inv_app/features/transfer/providers/transfer_provider.dart';
@@ -127,12 +129,6 @@ void main() {
       moreOrLessEquals(_textOffset(tester, quantity), epsilon: 0.5),
     );
     expect(_textOffset(tester, quantity).abs(), lessThanOrEqualTo(1));
-
-    // The currency prefix is centred as well.
-    final usd = tester.getRect(
-      find.descendant(of: price, matching: find.text('USD')),
-    );
-    expect(usd.center.dy, moreOrLessEquals(p.center.dy, epsilon: 1));
   });
 
   testWidgets('Quantity and Unit Price share the card width, not a third '
@@ -140,7 +136,7 @@ void main() {
     await _openForm(tester);
 
     // With the Total beside them each was ~88px: too narrow for the price
-    // once "USD" took its share. Now they have the row to themselves.
+    // once the currency took its share. Now they have the row to themselves.
     expect(
       tester.getSize(_fieldWithAlign(TextAlign.center)).width,
       greaterThanOrEqualTo(110),
@@ -155,6 +151,21 @@ void main() {
       tester.getTopLeft(find.text('Total')).dy,
       greaterThan(tester.getBottomLeft(_fieldWithAlign(TextAlign.right)).dy),
     );
+  });
+
+  testWidgets('the delete bin is level with the product name and ends where '
+      'the Unit Price field does', (tester) async {
+    await _openForm(tester, wide: true);
+
+    final bin = tester.getRect(find.byIcon(HugeIcons.strokeRoundedDelete02));
+    final name = tester.getRect(
+      find.text('Acoustic Bloc Screens (Black, 3XL)'),
+    );
+    final price = tester.getRect(_fieldWithAlign(TextAlign.right));
+
+    expect(bin.center.dy, moreOrLessEquals(name.center.dy, epsilon: 1));
+    // The icon font leaves about 1px blank on the bin's right.
+    expect(bin.right - 1, moreOrLessEquals(price.right, epsilon: 1));
   });
 
   testWidgets('Transfer Details inputs read alike: one size, weight, colour, '
@@ -172,10 +183,148 @@ void main() {
     expect(date.fontWeight, location.fontWeight);
     expect(date.color, location.color);
 
-    final dateBox = find.ancestor(of: dateText, matching: find.byType(Container));
+    final dateBox = find.ancestor(
+      of: dateText,
+      matching: find.byType(Container),
+    );
     expect(
       tester.getSize(dateBox.first).height,
       tester.getSize(locationField).height,
     );
+  });
+
+  testWidgets('removing a product line asks first; Cancel keeps it', (
+    tester,
+  ) async {
+    // Removing a line gives haptic feedback, which goes over this channel.
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (_) async => null,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    await _openForm(tester, wide: true);
+    const name = 'Acoustic Bloc Screens (Black, 3XL)';
+    final delete = find.byTooltip('Delete');
+
+    await tester.ensureVisible(delete);
+    await tester.tap(delete);
+    await tester.pumpAndSettle();
+    expect(find.text('Remove Product'), findsOneWidget);
+    expect(find.textContaining('"$name"'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove Product'), findsNothing);
+    expect(find.text(name), findsOneWidget);
+
+    await tester.tap(delete);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Remove'));
+    await tester.pumpAndSettle();
+    expect(find.text(name), findsNothing);
+    expect(find.text('No products added yet'), findsOneWidget);
+  });
+
+  testWidgets('Quantity: whole numbers read without a decimal, and an '
+      'emptied field reads 1 once the user leaves it', (tester) async {
+    await _openForm(tester, wide: true);
+    final quantity = _fieldWithAlign(TextAlign.center);
+    String text() => tester.widget<TextField>(quantity).controller!.text;
+
+    expect(text(), '1');
+
+    await tester.enterText(quantity, '');
+    await tester.pump();
+    // Left empty while the user is still typing ...
+    expect(text(), '');
+
+    // ... and back to the 1 the line uses once they leave the field.
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    expect(text(), '1');
+
+    await tester.enterText(quantity, '2.5');
+    await tester.pump();
+    expect(text(), '2.5');
+  });
+
+  group('Quantity stepper', () {
+    String text(WidgetTester tester) => tester
+        .widget<TextField>(_fieldWithAlign(TextAlign.center))
+        .controller!
+        .text;
+    IconButton button(WidgetTester tester, String tooltip) =>
+        tester.widget<IconButton>(
+          find.ancestor(
+            of: find.byTooltip(tooltip),
+            matching: find.byType(IconButton),
+          ),
+        );
+
+    testWidgets('+ and − step by one, and the line total follows', (
+      tester,
+    ) async {
+      await _openForm(tester, wide: true);
+
+      await tester.tap(find.byTooltip('Increase quantity'));
+      await tester.pump();
+      expect(text(tester), '2');
+      expect(find.text('200.00'), findsWidgets);
+
+      await tester.tap(find.byTooltip('Decrease quantity'));
+      await tester.pump();
+      expect(text(tester), '1');
+      expect(find.text('100.00'), findsWidgets);
+    });
+
+    testWidgets('− is disabled at 1', (tester) async {
+      await _openForm(tester, wide: true);
+
+      expect(text(tester), '1');
+      expect(button(tester, 'Decrease quantity').onPressed, isNull);
+      expect(button(tester, 'Increase quantity').onPressed, isNotNull);
+    });
+
+    testWidgets('− never goes below 1', (tester) async {
+      await _openForm(tester, wide: true);
+
+      await tester.enterText(_fieldWithAlign(TextAlign.center), '1.5');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Decrease quantity'));
+      await tester.pump();
+
+      expect(text(tester), '1');
+      expect(button(tester, 'Decrease quantity').onPressed, isNull);
+    });
+
+    testWidgets('+ keeps a fractional part', (tester) async {
+      await _openForm(tester, wide: true);
+
+      await tester.enterText(_fieldWithAlign(TextAlign.center), '2.5');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Increase quantity'));
+      await tester.pump();
+
+      expect(text(tester), '3.5');
+    });
+
+    testWidgets('typing still works, and a typed 1 disables −', (tester) async {
+      await _openForm(tester, wide: true);
+      final quantity = _fieldWithAlign(TextAlign.center);
+
+      await tester.enterText(quantity, '4');
+      await tester.pump();
+      expect(text(tester), '4');
+      expect(button(tester, 'Decrease quantity').onPressed, isNotNull);
+
+      await tester.enterText(quantity, '1');
+      await tester.pump();
+      expect(button(tester, 'Decrease quantity').onPressed, isNull);
+    });
   });
 }

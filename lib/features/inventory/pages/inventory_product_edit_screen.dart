@@ -6,20 +6,27 @@ import 'package:mobo_inv_app/shared/widgets/snackbars/custom_snackbar.dart';
 import 'package:provider/provider.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'package:shimmer/shimmer.dart';
 import '../../../core/const/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/decimal_input.dart';
 import '../../../shared/widgets/dialogs/confirm_discard_dialog.dart';
 import '../../../shared/widgets/empty_state.dart';
+import '../../../shared/widgets/forms/mobo_form_card.dart';
 import '../../../shared/widgets/forms/mobo_form_field.dart';
 import '../../../shared/widgets/forms/mobo_typeahead_dropdown_field.dart';
+import '../../../shared/widgets/layout/pinned_action_bar.dart';
 import '../../../shared/widgets/mobo/mobo_multi_select_field.dart';
 import '../viewmodels/inventory_product_edit_view_model.dart';
 import '../utils/inventory_access.dart';
 import '../../../core/services/haptics_service.dart';
+import '../../../core/services/runtime_permission_service.dart';
 
-/// The product form: edits `product.product` [productId], or creates a new
-/// product when [productId] is null.
+/// The product form: edits a `product.product`, or creates a new product when
+/// [productId] is null.
+///
+/// Pops `true` once the product is saved.
 class InventoryProductEditScreen extends StatefulWidget {
   /// The `product.product` to edit; null opens the form in create mode.
   final int? productId;
@@ -36,6 +43,7 @@ class InventoryProductEditScreen extends StatefulWidget {
       _InventoryProductEditScreenState();
 }
 
+/// Holds the text fields and the view model behind them.
 class _InventoryProductEditScreenState
     extends State<InventoryProductEditScreen> {
   final _formKey = GlobalKey<FormState>();
@@ -60,6 +68,7 @@ class _InventoryProductEditScreenState
     _loadRecord();
   }
 
+  /// Loads the product, or the defaults for a new one, into the form.
   void _loadRecord() {
     _controllersInitialized = false;
     final id = widget.productId;
@@ -84,26 +93,36 @@ class _InventoryProductEditScreenState
     super.dispose();
   }
 
-  /// Fills the text fields from the loaded record (or the create defaults)
-  /// once, when it arrives. Keyed on [InventoryProductEditViewModel.recordLoaded]
-  /// rather than on the name being non-empty, so a record that loaded with
-  /// odd data still fills every other field.
+  /// Fills the text fields once, when the product or the create defaults
+  /// arrive.
+  ///
+  /// Must depend on [InventoryProductEditViewModel.recordLoaded] and not on the
+  /// name, so a product with odd data still fills every other field.
   void _initializeControllers(InventoryProductEditViewModel vm) {
     if (!_controllersInitialized && !vm.loading && vm.recordLoaded) {
       _nameCtrl.text = vm.name;
       _skuCtrl.text = vm.sku;
       _barcodeCtrl.text = vm.barcode;
       _descriptionCtrl.text = vm.description;
-      _salePriceCtrl.text = vm.listPrice?.toStringAsFixed(2) ?? '';
-      _costPriceCtrl.text = vm.standardPrice?.toStringAsFixed(2) ?? '';
-      _weightCtrl.text = vm.weight?.toString() ?? '';
-      _volumeCtrl.text = vm.volume?.toString() ?? '';
+      _salePriceCtrl.text = _formatNumber(vm.listPrice, minDecimals: 2);
+      _costPriceCtrl.text = _formatNumber(vm.standardPrice, minDecimals: 2);
+      _weightCtrl.text = _formatNumber(vm.weight);
+      _volumeCtrl.text = _formatNumber(vm.volume);
       _controllersInitialized = true;
     }
   }
 
+  /// Validates and saves the form, then closes the screen or shows the error.
   Future<void> _saveProduct(InventoryProductEditViewModel vm) async {
-    if (!_formKey.currentState!.validate()) {
+    final invalid = _formKey.currentState!.validateGranularly();
+    if (invalid.isNotEmpty) {
+      // The field may be scrolled out of sight.
+      Scrollable.ensureVisible(
+        invalid.first.context,
+        alignment: 0.2,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeInOut,
+      );
       CustomSnackbar.showWarning(
         context,
         'Please fix the errors before saving',
@@ -116,9 +135,8 @@ class _InventoryProductEditScreenState
       return;
     }
 
-    // Numeric fields are already in the view model (their onChanged keeps it
-    // in step); re-parsing the 2-decimal text here would round a price the
-    // user never touched.
+    // Numeric fields are already in the view model. Re-parsing the 2-decimal
+    // text here would round a price the user never touched.
     vm.name = _nameCtrl.text.trim();
     vm.sku = _skuCtrl.text.trim();
     vm.barcode = _barcodeCtrl.text.trim();
@@ -143,11 +161,11 @@ class _InventoryProductEditScreenState
     }
   }
 
-  double? _parseDouble(String text) {
-    if (text.trim().isEmpty) return null;
-    return double.tryParse(text.trim());
-  }
+  /// The full number: a rounded price would be sent back rounded.
+  static String _formatNumber(double? value, {int minDecimals = 0}) =>
+      value == null ? '' : formatDecimalInput(value, minDecimals: minDecimals);
 
+  /// Takes a photo or picks one, and puts it in the form.
   Future<void> _pickImage(
     InventoryProductEditViewModel vm,
     ImageSource source,
@@ -163,14 +181,17 @@ class _InventoryProductEditScreenState
         vm.setImage(base64Encode(bytes));
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Failed to pick image: $e')));
+      if (!mounted) return;
+      // A refused permission gets its own message, with a shortcut to Settings.
+      if (await RuntimePermissionService.handleImagePickerError(context, e)) {
+        return;
       }
+      if (!mounted) return;
+      CustomSnackbar.showError(context, 'Failed to pick image: $e');
     }
   }
 
+  /// Offers to take, choose or remove the product image.
   void _showImageOptions(InventoryProductEditViewModel vm) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
@@ -230,6 +251,7 @@ class _InventoryProductEditScreenState
     );
   }
 
+  /// Scans a barcode into the Barcode field.
   Future<void> _scanBarcode(InventoryProductEditViewModel vm) async {
     final result = await context.pushNamed<String>(AppRoutes.barcodeScanner);
     if (result != null && result.isNotEmpty) {
@@ -241,8 +263,9 @@ class _InventoryProductEditScreenState
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final pageColor = isDark ? Colors.grey[900] : AppTheme.background;
     final access = InventoryAccess.watch(context);
-    // The save button is withheld from users Odoo would refuse anyway.
+    // Without the right to save there is no save button.
     final canSubmit = widget.isCreateMode
         ? access.canCreateProducts
         : access.canEditProducts;
@@ -254,7 +277,6 @@ class _InventoryProductEditScreenState
           _initializeControllers(vm);
 
           return PopScope(
-            // Only ask before leaving when there is something to lose.
             canPop: !vm.hasUnsavedChanges,
             onPopInvokedWithResult: (didPop, _) async {
               if (didPop) return;
@@ -265,27 +287,30 @@ class _InventoryProductEditScreenState
               }
             },
             child: Scaffold(
+              backgroundColor: pageColor,
               appBar: AppBar(
                 leading: IconButton(
                   icon: Icon(
                     HugeIcons.strokeRoundedArrowLeft01,
                     color: isDark ? Colors.white : Colors.black,
                   ),
-                  // maybePop, so the unsaved-changes check above applies to
-                  // this button as well as to the system back gesture.
+                  // maybePop, so this button runs the unsaved-changes check
+                  // too.
                   onPressed: () => Navigator.of(context).maybePop(),
                 ),
                 title: Text(
                   widget.isCreateMode ? 'Create Product' : 'Edit Product',
                   style: TextStyle(
                     color: isDark ? Colors.white : Colors.black,
-                    fontSize: 20,
+                    fontSize: 22,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                backgroundColor: isDark ? Colors.grey[900] : Colors.white,
-                foregroundColor: isDark ? Colors.white : primaryColor,
+                centerTitle: false,
+                backgroundColor: pageColor,
+                foregroundColor: primaryColor,
                 elevation: 0,
+                scrolledUnderElevation: 0,
                 actions: [
                   if (!widget.isCreateMode)
                     IconButton(
@@ -304,282 +329,23 @@ class _InventoryProductEditScreenState
                   ? _buildLoadError(vm)
                   : Form(
                       key: _formKey,
-                      child: ListView(
-                        padding: const EdgeInsets.all(20),
-                        children: [
-                          _buildImageSection(vm, isDark),
-                          const SizedBox(height: 24),
-
-                          MoboFormField(
-                            label: 'Product Name',
-                            isRequired: true,
-                            controller: _nameCtrl,
-                            hintText: 'Enter product name',
-                            validator: (v) => (v?.trim().isEmpty ?? true)
-                                ? 'Product name is required'
-                                : null,
-                            onChanged: vm.setName,
-                            isDark: isDark,
-                          ),
-                          const SizedBox(height: 20),
-
-                          MoboFormField(
-                            controller: _skuCtrl,
-                            label: 'SKU/Default Code',
-                            hintText: 'Enter SKU',
-                            onChanged: vm.setSku,
-                            isDark: isDark,
-                          ),
-                          const SizedBox(height: 20),
-
-                          MoboFormField(
-                            label: 'Barcode',
-                            controller: _barcodeCtrl,
-                            hintText: 'Enter barcode or scan using camera',
-                            onChanged: vm.setBarcode,
-                            isDark: isDark,
-                            suffixWidget: IconButton(
-                              icon: Icon(
-                                HugeIcons.strokeRoundedScanImage,
-                                size: 24,
-                              ),
-                              onPressed: () => _scanBarcode(vm),
-                            ),
-                          ),
-                          const SizedBox(height: 20),
-
-                          MoboTypeaheadDropdownField<String>(
-                            label: 'Category',
-                            isRequired: true,
-                            hintText: 'Select category',
-                            isDark: isDark,
-                            selectedItem: vm.categId?.toString(),
-                            items: [
-                              for (final opt in vm.categoryOptions)
-                                opt['value']!,
-                            ],
-                            displayText: (val) =>
-                                vm.categoryOptions.firstWhere(
-                                  (opt) => opt['value'] == val,
-                                  orElse: () => const {},
-                                )['label'] ??
-                                val,
-                            onChanged: (val) => vm.setCategory(
-                              val == null ? null : int.tryParse(val),
-                            ),
-                          ),
-                          const SizedBox(height: 20),
-
-                          MoboFormField(
-                            controller: _salePriceCtrl,
-                            label: 'List Price',
-                            hintText: '0.00',
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                            ),
-                            isDark: isDark,
-                            validator: _validatePrice,
-                            onChanged: (v) => vm.setListPrice(_parseDouble(v)),
-                          ),
-                          const SizedBox(height: 20),
-
-                          MoboFormField(
-                            controller: _costPriceCtrl,
-                            label: 'Cost Price',
-                            hintText: '0.00',
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                            ),
-                            isDark: isDark,
-                            validator: _validatePrice,
-                            onChanged: (v) =>
-                                vm.setStandardPrice(_parseDouble(v)),
-                          ),
-                          const SizedBox(height: 20),
-
-                          // taxes_id is many2many: a product can carry
-                          // several taxes, so every one must stay selectable
-                          // (the single-select field kept only the first and
-                          // dropped the rest on save). It only exists with
-                          // the Invoicing app installed.
-                          if (vm.hasTaxesField) ...[
-                            MoboMultiSelectField<String>(
-                              label: 'Taxes',
-                              panelTitle: 'Select Taxes',
-                              hintText: 'Select taxes',
-                              searchHintText: 'Search taxes...',
-                              selectedItems: [
-                                for (final id in vm.taxes) id.toString(),
-                              ],
-                              items: [
-                                for (final opt in vm.taxOptions) opt['value']!,
-                              ],
-                              displayText: (val) =>
-                                  vm.taxOptions.firstWhere(
-                                    (opt) => opt['value'] == val,
-                                    orElse: () => const {},
-                                  )['label'] ??
-                                  val,
-                              onChanged: (vals) => vm.setTaxes([
-                                for (final v in vals)
-                                  if (int.tryParse(v) != null) int.parse(v),
-                              ]),
-                            ),
-                            const SizedBox(height: 20),
+                      // Not a ListView: it drops fields scrolled out of it, and
+                      // validation would skip them.
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          children: [
+                            _buildProductCard(vm, isDark),
+                            _buildPricingCard(vm, isDark),
+                            _buildLogisticsCard(vm, isDark),
+                            _buildAdditionalCard(vm, isDark),
                           ],
-
-                          MoboTypeaheadDropdownField<String>(
-                            label: 'Unit of Measure',
-                            isRequired: true,
-                            hintText: 'Select unit',
-                            isDark: isDark,
-                            selectedItem: vm.uomId?.toString(),
-                            items: [
-                              for (final opt in vm.uomOptions) opt['value']!,
-                            ],
-                            displayText: (val) =>
-                                vm.uomOptions.firstWhere(
-                                  (opt) => opt['value'] == val,
-                                  orElse: () => const {},
-                                )['label'] ??
-                                val,
-                            onChanged: (val) => vm.setUom(
-                              val == null ? null : int.tryParse(val),
-                            ),
-                          ),
-                          const SizedBox(height: 20),
-
-                          MoboTypeaheadDropdownField<String>(
-                            label: 'Currency',
-                            hintText: 'Select currency',
-                            isDark: isDark,
-                            selectedItem: vm.currencyId?.toString(),
-                            items: [
-                              for (final opt in vm.currencyOptions)
-                                opt['value']!,
-                            ],
-                            displayText: (val) =>
-                                vm.currencyOptions.firstWhere(
-                                  (opt) => opt['value'] == val,
-                                  orElse: () => const {},
-                                )['label'] ??
-                                val,
-                            onChanged: (val) => vm.setCurrency(
-                              val == null ? null : int.tryParse(val),
-                            ),
-                          ),
-                          const SizedBox(height: 20),
-
-                          MoboFormField(
-                            controller: _weightCtrl,
-                            label: 'Weight',
-                            hintText: '0.0',
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                            ),
-                            isDark: isDark,
-                            validator: _validateNumber,
-                            onChanged: (v) => vm.setWeight(_parseDouble(v)),
-                          ),
-                          const SizedBox(height: 20),
-
-                          MoboFormField(
-                            controller: _volumeCtrl,
-                            label: 'Volume',
-                            hintText: '0.0',
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                            ),
-                            isDark: isDark,
-                            validator: _validateNumber,
-                            onChanged: (v) => vm.setVolume(_parseDouble(v)),
-                          ),
-                          const SizedBox(height: 20),
-
-                          MoboFormField(
-                            controller: _descriptionCtrl,
-                            label: 'Description',
-                            hintText: 'Enter product description',
-                            maxLines: 4,
-                            isDark: isDark,
-                            onChanged: vm.setDescription,
-                          ),
-                          const SizedBox(height: 24),
-
-                          if (widget.isCreateMode && vm.canTrackInventory)
-                            _buildCheckboxTile(
-                              'Track Inventory',
-                              vm.trackInventory,
-                              vm.setTrackInventory,
-                              isDark,
-                            ),
-                          _buildCheckboxTile(
-                            'Active',
-                            vm.isActive,
-                            vm.setIsActive,
-                            isDark,
-                          ),
-                          _buildCheckboxTile(
-                            'Can be Sold',
-                            vm.saleOk,
-                            vm.setSaleOk,
-                            isDark,
-                          ),
-                          _buildCheckboxTile(
-                            'Can be Purchased',
-                            vm.purchaseOk,
-                            vm.setPurchaseOk,
-                            isDark,
-                          ),
-
-                          const SizedBox(height: 32),
-
-                          if (canSubmit)
-                            SizedBox(
-                              width: double.infinity,
-                              height: 48,
-                              child: ElevatedButton(
-                                onPressed: vm.canSave
-                                    ? () => _saveProduct(vm)
-                                    : null,
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: primaryColor,
-                                  foregroundColor: Colors.white,
-                                  disabledBackgroundColor: isDark
-                                      ? Colors.grey[700]
-                                      : Colors.grey[300],
-                                  disabledForegroundColor: isDark
-                                      ? Colors.grey[400]
-                                      : Colors.grey[500],
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  elevation: 0,
-                                ),
-                                child: vm.saving
-                                    ? const SizedBox(
-                                        width: 24,
-                                        height: 24,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2.5,
-                                          color: Colors.white,
-                                        ),
-                                      )
-                                    : Text(
-                                        widget.isCreateMode
-                                            ? 'Create Product'
-                                            : 'Save Changes',
-                                        style: const TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                              ),
-                            ),
-                          const SizedBox(height: 32),
-                        ],
+                        ),
                       ),
                     ),
+              bottomNavigationBar: canSubmit && !vm.loading && vm.recordLoaded
+                  ? PinnedActionBar(child: _buildSaveButton(vm, isDark))
+                  : null,
             ),
           );
         },
@@ -587,12 +353,281 @@ class _InventoryProductEditScreenState
     );
   }
 
+  Widget _buildProductCard(InventoryProductEditViewModel vm, bool isDark) {
+    return MoboFormCard(
+      title: 'Product Information',
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: _buildImageSection(vm, isDark),
+        ),
+        MoboFormField(
+          label: 'Product Name',
+          isRequired: true,
+          controller: _nameCtrl,
+          hintText: 'Enter product name',
+          validator: (v) =>
+              (v?.trim().isEmpty ?? true) ? 'Product name is required' : null,
+          onChanged: vm.setName,
+          isDark: isDark,
+        ),
+        MoboFormField(
+          controller: _skuCtrl,
+          label: 'SKU/Default Code',
+          hintText: 'Enter SKU',
+          onChanged: vm.setSku,
+          isDark: isDark,
+        ),
+        MoboFormField(
+          label: 'Barcode',
+          controller: _barcodeCtrl,
+          hintText: 'Enter barcode or scan using camera',
+          onChanged: vm.setBarcode,
+          isDark: isDark,
+          suffixWidget: IconButton(
+            tooltip: 'Scan barcode',
+            icon: const Icon(
+              HugeIcons.strokeRoundedCameraAi,
+              size: 22,
+              color: primaryColor,
+            ),
+            onPressed: () => _scanBarcode(vm),
+          ),
+        ),
+        MoboTypeaheadDropdownField<String>(
+          label: 'Category',
+          isRequired: true,
+          hintText: 'Select category',
+          isDark: isDark,
+          compact: true,
+          selectedItem: vm.categId?.toString(),
+          items: [for (final opt in vm.categoryOptions) opt['value']!],
+          displayText: (val) => _optionLabel(vm.categoryOptions, val),
+          onChanged: (val) =>
+              vm.setCategory(val == null ? null : int.tryParse(val)),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPricingCard(InventoryProductEditViewModel vm, bool isDark) {
+    return MoboFormCard(
+      title: 'Pricing Information',
+      children: [
+        MoboFormField(
+          controller: _salePriceCtrl,
+          label: 'List Price',
+          hintText: '0.00',
+          prefixText: vm.currencySymbol,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          isDark: isDark,
+          validator: _validatePrice,
+          onChanged: (v) => vm.setListPrice(parseDecimalInput(v)),
+        ),
+        MoboFormField(
+          controller: _costPriceCtrl,
+          label: 'Cost Price',
+          hintText: '0.00',
+          prefixText: vm.currencySymbol,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          isDark: isDark,
+          validator: _validatePrice,
+          onChanged: (v) => vm.setStandardPrice(parseDecimalInput(v)),
+        ),
+        // `taxes_id` is many2many, so every tax must stay selectable. The field
+        // exists only with the Invoicing app installed.
+        if (vm.hasTaxesField)
+          MoboMultiSelectField<String>(
+            label: 'Taxes',
+            panelTitle: 'Select Taxes',
+            hintText: 'Select taxes',
+            searchHintText: 'Search taxes...',
+            selectedItems: [for (final id in vm.taxes) id.toString()],
+            items: [for (final opt in vm.taxOptions) opt['value']!],
+            displayText: (val) => _optionLabel(vm.taxOptions, val),
+            onChanged: (vals) => vm.setTaxes([
+              for (final v in vals)
+                if (int.tryParse(v) != null) int.parse(v),
+            ]),
+          ),
+        if (vm.canEditCurrency)
+          MoboTypeaheadDropdownField<String>(
+            label: 'Currency',
+            hintText: 'Select currency',
+            isDark: isDark,
+            compact: true,
+            selectedItem: vm.currencyId?.toString(),
+            items: [for (final opt in vm.currencyOptions) opt['value']!],
+            displayText: (val) => _optionLabel(vm.currencyOptions, val),
+            onChanged: (val) =>
+                vm.setCurrency(val == null ? null : int.tryParse(val)),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildLogisticsCard(InventoryProductEditViewModel vm, bool isDark) {
+    return MoboFormCard(
+      title: 'Logistics Information',
+      children: [
+        MoboTypeaheadDropdownField<String>(
+          label: 'Unit of Measure',
+          isRequired: true,
+          hintText: 'Select unit',
+          isDark: isDark,
+          compact: true,
+          selectedItem: vm.uomId?.toString(),
+          items: [for (final opt in vm.uomOptions) opt['value']!],
+          displayText: (val) => _optionLabel(vm.uomOptions, val),
+          onChanged: (val) => vm.setUom(val == null ? null : int.tryParse(val)),
+        ),
+        MoboFormField(
+          controller: _weightCtrl,
+          label: 'Weight',
+          hintText: '0.0',
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          isDark: isDark,
+          validator: _validateNumber,
+          onChanged: (v) => vm.setWeight(parseDecimalInput(v)),
+        ),
+        MoboFormField(
+          controller: _volumeCtrl,
+          label: 'Volume',
+          hintText: '0.0',
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          isDark: isDark,
+          validator: _validateNumber,
+          onChanged: (v) => vm.setVolume(parseDecimalInput(v)),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAdditionalCard(InventoryProductEditViewModel vm, bool isDark) {
+    return MoboFormCard(
+      title: 'Additional Information',
+      children: [
+        MoboFormField(
+          controller: _descriptionCtrl,
+          label: 'Description',
+          hintText: 'Enter product description',
+          maxLines: 4,
+          isDark: isDark,
+          onChanged: vm.setDescription,
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Column(
+            spacing: 12,
+            children: [
+              if (widget.isCreateMode && vm.canTrackInventory)
+                _buildCheckboxTile(
+                  'Track Inventory',
+                  vm.trackInventory,
+                  vm.setTrackInventory,
+                  isDark,
+                ),
+              _buildCheckboxTile('Active', vm.isActive, vm.setIsActive, isDark),
+              _buildCheckboxTile(
+                'Can be Sold',
+                vm.saleOk,
+                vm.setSaleOk,
+                isDark,
+              ),
+              _buildCheckboxTile(
+                'Can be Purchased',
+                vm.purchaseOk,
+                vm.setPurchaseOk,
+                isDark,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// The label of the option holding [value], or [value] itself when the
+  /// options don't include it.
+  String _optionLabel(List<Map<String, String>> options, String value) =>
+      options.firstWhere(
+        (opt) => opt['value'] == value,
+        orElse: () => const {},
+      )['label'] ??
+      value;
+
+  Widget _buildSaveButton(InventoryProductEditViewModel vm, bool isDark) {
+    return SizedBox(
+      width: double.infinity,
+      height: 48,
+      child: ElevatedButton(
+        onPressed: vm.canSave ? () => _saveProduct(vm) : null,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: primaryColor,
+          foregroundColor: Colors.white,
+          // Grey is for nothing to save, not for a save in progress.
+          disabledBackgroundColor: vm.saving
+              ? primaryColor
+              : AppTheme.disabledButtonFillFor(isDark),
+          disabledForegroundColor: vm.saving
+              ? Colors.white
+              : AppTheme.disabledButtonText,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          elevation: 0,
+        ),
+        child: Builder(
+          builder: (context) {
+            final foreground = vm.canSave || vm.saving
+                ? Colors.white
+                : AppTheme.disabledButtonText;
+            return Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (vm.saving)
+                  LoadingAnimationWidget.staggeredDotsWave(
+                    color: Colors.white,
+                    size: 20,
+                  )
+                else
+                  Icon(
+                    widget.isCreateMode
+                        ? HugeIcons.strokeRoundedFileAdd
+                        : HugeIcons.strokeRoundedFloppyDisk,
+                    color: foreground,
+                    size: 22,
+                  ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    vm.saving
+                        ? (widget.isCreateMode ? 'Creating...' : 'Saving...')
+                        : (widget.isCreateMode
+                              ? 'Create Product'
+                              : 'Save Changes'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   Widget _buildImageSection(InventoryProductEditViewModel vm, bool isDark) {
     final bytes = vm.imageBytes;
-    final placeholder = Icon(
-      Icons.image,
-      size: 48,
-      color: isDark ? Colors.grey[600] : Colors.grey[400],
+    const placeholder = Icon(
+      HugeIcons.strokeRoundedImage01,
+      size: 40,
+      color: primaryColor,
     );
 
     return Center(
@@ -611,11 +646,11 @@ class _InventoryProductEditScreenState
           children: [
             Container(
               key: const ValueKey('productImage'),
-              width: 140,
-              height: 140,
+              width: 100,
+              height: 100,
               clipBehavior: Clip.antiAlias,
               decoration: BoxDecoration(
-                color: isDark ? Colors.grey[800] : Colors.grey[200],
+                color: isDark ? Colors.grey[800] : Colors.grey[100],
                 shape: BoxShape.circle,
               ),
               child: bytes != null
@@ -623,9 +658,10 @@ class _InventoryProductEditScreenState
                       bytes,
                       fit: BoxFit.cover,
                       gaplessPlayback: true,
-                      errorBuilder: (_, __, ___) => Center(child: placeholder),
+                      errorBuilder: (_, __, ___) =>
+                          const Center(child: placeholder),
                     )
-                  : Center(child: placeholder),
+                  : const Center(child: placeholder),
             ),
             Positioned(
               bottom: 0,
@@ -633,17 +669,16 @@ class _InventoryProductEditScreenState
               child: GestureDetector(
                 onTap: () => _showImageOptions(vm),
                 child: Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
+                  width: 32,
+                  height: 32,
+                  decoration: const BoxDecoration(
                     color: primaryColor,
                     shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 3),
                   ),
                   child: const Icon(
-                    Icons.camera_alt,
+                    HugeIcons.strokeRoundedImageAdd02,
                     color: Colors.white,
-                    size: 18,
+                    size: 20,
                   ),
                 ),
               ),
@@ -654,8 +689,8 @@ class _InventoryProductEditScreenState
     );
   }
 
-  /// Shown instead of the form when the product could not be read, so a
-  /// failed load never looks like an empty "new product" form.
+  /// Replaces the form when the product couldn't be read, so a failed load
+  /// never looks like an empty form.
   Widget _buildLoadError(InventoryProductEditViewModel vm) {
     return ListView(
       children: [
@@ -677,89 +712,84 @@ class _InventoryProductEditScreenState
     Function(bool) onChanged,
     bool isDark,
   ) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
-        children: [
-          SizedBox(
+    return Row(
+      children: [
+        // Material centres an 18px box in these 24px; the nudge lines its edge
+        // up with the fields above.
+        Transform.translate(
+          offset: const Offset(-3, 0),
+          child: SizedBox(
             width: 24,
             height: 24,
             child: Checkbox(
               value: value,
               onChanged: (v) => onChanged(v ?? false),
-              activeColor: isDark ? Colors.grey : primaryColor,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(4),
-              ),
             ),
           ),
-          const SizedBox(width: 12),
-          Text(
-            label,
-            style: TextStyle(
-              color: isDark ? Colors.white : Colors.black87,
-              fontSize: 16,
-              fontWeight: FontWeight.w500,
-            ),
+        ),
+        const SizedBox(width: 9),
+        Text(
+          label,
+          style: TextStyle(
+            color: AppTheme.labelColor(isDark),
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
+  /// Placeholder with the form's own cards, so nothing moves when the product
+  /// arrives.
   Widget _buildShimmerLoading(bool isDark) {
-    return Shimmer.fromColors(
-      baseColor: isDark ? Colors.grey[800]! : Colors.grey[300]!,
-      highlightColor: isDark ? Colors.grey[700]! : Colors.grey[100]!,
-      child: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          Center(
-            child: Container(
-              width: 140,
-              height: 140,
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                shape: BoxShape.circle,
+    Widget bar(double width, double height, double radius) => Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(radius),
+      ),
+    );
+
+    Widget card(String title, {required int fields, bool image = false}) =>
+        MoboFormCard(
+          title: title,
+          children: [
+            Shimmer.fromColors(
+              baseColor: isDark ? Colors.grey[800]! : Colors.grey[300]!,
+              highlightColor: isDark ? Colors.grey[700]! : Colors.grey[100]!,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 10,
+                children: [
+                  if (image)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Center(child: bar(100, 100, 50)),
+                    ),
+                  for (var i = 0; i < fields; i++) ...[
+                    // A label's 20px line, then a field's 50px box.
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: bar(100, 14, AppRadius.xs),
+                    ),
+                    bar(double.infinity, 50, AppRadius.md),
+                  ],
+                ],
               ),
             ),
-          ),
-          const SizedBox(height: 24),
+          ],
+        );
 
-          ...List.generate(12, (index) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: 100,
-                  height: 14,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Container(
-                  width: double.infinity,
-                  height: 48,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                const SizedBox(height: 20),
-              ],
-            );
-          }),
-
-          Container(
-            width: double.infinity,
-            height: 48,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        children: [
+          card('Product Information', fields: 4, image: true),
+          card('Pricing Information', fields: 4),
+          card('Logistics Information', fields: 3),
+          card('Additional Information', fields: 1),
         ],
       ),
     );
@@ -767,7 +797,7 @@ class _InventoryProductEditScreenState
 
   String? _validatePrice(String? value) {
     if (value == null || value.trim().isEmpty) return null;
-    final parsed = double.tryParse(value.trim());
+    final parsed = parseDecimalInput(value);
     if (parsed == null) return 'Invalid number';
     if (parsed < 0) return 'Must be positive';
     return null;
@@ -775,7 +805,7 @@ class _InventoryProductEditScreenState
 
   String? _validateNumber(String? value) {
     if (value == null || value.trim().isEmpty) return null;
-    final parsed = double.tryParse(value.trim());
+    final parsed = parseDecimalInput(value);
     if (parsed == null) return 'Invalid number';
     if (parsed < 0) return 'Must be non-negative';
     return null;

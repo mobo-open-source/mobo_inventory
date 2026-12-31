@@ -8,7 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/routing/app_routes.dart';
 import '../../../core/theme/app_theme.dart';
 
-/// Error screen displayed when the inventory module is not found on the Odoo server.
+/// Shown when the Odoo server doesn't have the Inventory module installed.
 class MissingInventoryScreen extends StatelessWidget {
   final VoidCallback onRetry;
 

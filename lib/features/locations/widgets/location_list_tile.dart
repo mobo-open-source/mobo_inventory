@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 import '../models/location_model.dart';
 
+/// A location in the list: its full name, usage and parent.
 class LocationListTile extends StatelessWidget {
   final StockLocation location;
   final bool isDark;
@@ -34,9 +35,11 @@ class LocationListTile extends StatelessWidget {
                 color: StatusColors.blue.withValues(alpha: 0.1),
                 shape: BoxShape.circle,
               ),
-              child: Icon(Icons.location_on,
-                  color: isDark ? StatusColors.infoIcon : StatusColors.blue,
-                  size: 22),
+              child: Icon(
+                Icons.location_on,
+                color: isDark ? StatusColors.infoIcon : StatusColors.blue,
+                size: 22,
+              ),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -65,15 +68,17 @@ class LocationListTile extends StatelessWidget {
                             'Parent: ${location.parentName!}',
                             style: TextStyle(
                               fontSize: 12,
-                              color: isDark ? Colors.grey[400] : Colors.grey[600],
+                              color: isDark
+                                  ? Colors.grey[400]
+                                  : Colors.grey[600],
                             ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                      ]
+                      ],
                     ],
-                  )
+                  ),
                 ],
               ),
             ),
@@ -101,7 +106,7 @@ class LocationListTile extends StatelessWidget {
         style: TextStyle(
           fontSize: 12,
           fontWeight: FontWeight.w500,
-          color: isDark ? Colors.white : theme.primaryColor,
+          color: theme.primaryColor,
         ),
       ),
     );

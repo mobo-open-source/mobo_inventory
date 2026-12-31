@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:hugeicons/hugeicons.dart';
 import '../../../core/theme/app_theme.dart';
 import '../models/move_history_item.dart';
 
+/// List tile for one move line: reference, status, product, quantity and route.
 class MoveHistoryListTile extends StatelessWidget {
   final MoveHistoryItem item;
   final bool isDark;
@@ -40,7 +40,7 @@ class MoveHistoryListTile extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
-                        color: isDark ? Colors.white : theme.primaryColor,
+                        color: theme.primaryColor,
                         letterSpacing: -0.1,
                       ),
                       overflow: TextOverflow.ellipsis,
@@ -77,7 +77,9 @@ class MoveHistoryListTile extends StatelessWidget {
                     child: _buildInfoItem(
                       'Quantity',
                       item.quantity.toStringAsFixed(2),
-                      HugeIcons.strokeRoundedTask01,
+                      // A grey dot instead of an icon, as on the dashboard's
+                      // rows.
+                      null,
                       isDark ? Colors.grey[400]! : Colors.grey[600]!,
                     ),
                   ),
@@ -115,7 +117,7 @@ class MoveHistoryListTile extends StatelessWidget {
   Widget _buildInfoItem(
     String label,
     String value,
-    IconData icon,
+    IconData? icon,
     Color iconColor,
   ) {
     return Container(
@@ -140,8 +142,20 @@ class MoveHistoryListTile extends StatelessWidget {
                 const SizedBox(height: 1),
                 Row(
                   children: [
-                    Icon(icon, size: 14, color: iconColor),
-                    const SizedBox(width: 4),
+                    if (icon != null) ...[
+                      Icon(icon, size: 14, color: iconColor),
+                      const SizedBox(width: 4),
+                    ] else ...[
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: iconColor,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
                     Expanded(
                       child: Text(
                         value,

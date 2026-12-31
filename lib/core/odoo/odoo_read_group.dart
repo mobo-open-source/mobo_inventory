@@ -1,24 +1,44 @@
 import '../services/odoo_session_manager.dart';
 import 'odoo_compat.dart';
+import 'odoo_user_tz.dart';
 
 /// Counts records per group on every supported Odoo release.
 ///
-/// Up to 19 this is `read_group(domain, fields, groupby, lazy: false)`. Odoo 20
-/// gave `read_group` a new signature and tuple results, so there the counts
-/// come from `formatted_read_group` instead and are reshaped into the rows the
-/// callers already read.
+/// Up to Odoo 19 this is `read_group(domain, fields, groupby, lazy: false)`.
+/// Odoo 20 gave `read_group` a new signature and tuple results, so there the
+/// counts come from `formatted_read_group` and are reshaped into the same rows.
 class OdooReadGroup {
   OdooReadGroup._();
 
-  /// `fields_get` types, keyed `model|field`, for the date check below.
+  /// Field types read by [_isDateField], keyed `model|field`.
   static final Map<String, String?> _fieldTypes = {};
 
-  /// Rows shaped like a `lazy: false` `read_group`:
-  /// `{groupBy: value, '__count': int, '__domain': List}`.
+  /// The units Odoo can bucket a date group by, offered as chips in the filter
+  /// sheet.
+  static const dateUnits = ['year', 'quarter', 'month', 'week', 'day'];
+
+  /// The group-by spec that buckets the date [field] per [unit], such as
+  /// `create_date:week`. A missing or unknown unit means day.
+  ///
+  /// The unit is always written out, because Odoo groups a bare date field by
+  /// month.
+  static String dateGroupBy(String field, String? unit) =>
+      '$field:${dateUnits.contains(unit) ? unit : 'day'}';
+
+  /// The unit of a [field] group-by (the reverse of [dateGroupBy]), so the
+  /// filter sheet can reselect its chip. Null when [groupBy] is not on [field].
+  static String? dateUnitOf(String? groupBy, String field) {
+    if (groupBy == null || groupBy.split(':').first != field) return null;
+    final unit = groupBy.contains(':') ? groupBy.split(':').last : 'month';
+    return dateUnits.contains(unit) ? unit : 'day';
+  }
+
+  /// Returns rows shaped like those of a `lazy: false` `read_group`: `{groupBy:
+  /// value, '__count': int, '__domain': List}`.
   ///
   /// Many2one values are `[id, name]`. On Odoo 20 a date group's value is
-  /// `[rangeStart, label]` rather than the bare label, so callers should read
-  /// the label from index 1 of a list (as they already do for many2one).
+  /// `[rangeStart, label]` rather than the bare label, so callers must read the
+  /// label from index 1 of a list, as they do for a many2one.
   static Future<List<Map<String, dynamic>>> counts({
     required String model,
     required List<dynamic> domain,
@@ -31,9 +51,10 @@ class OdooReadGroup {
     context: context,
   );
 
-  /// [counts] grouped by several fields at once (one row per combination,
-  /// as `read_group(..., lazy: false)` gives): each row carries a value for
-  /// every field in [groupBy].
+  /// Like [counts], grouped by several fields at once.
+  ///
+  /// Returns one row per combination, with a value for every field in
+  /// [groupBy].
   static Future<List<Map<String, dynamic>>> countsBy({
     required String model,
     required List<dynamic> domain,
@@ -41,6 +62,12 @@ class OdooReadGroup {
     Map<String, dynamic>? context,
   }) async {
     final compat = await OdooCompat.current();
+    // Date groups are bucketed in the user's timezone, as in Odoo's web client;
+    // see [OdooUserTz].
+    if (context?['tz'] == null) {
+      final tz = await OdooUserTz.current();
+      if (tz != null) context = {...?context, 'tz': tz};
+    }
 
     if (compat.hasLegacyReadGroup) {
       final result = await OdooSessionManager.callKwWithCompany({
@@ -61,8 +88,8 @@ class OdooReadGroup {
       ];
     }
 
-    // Odoo 20 refuses a date(time) groupby without a granularity; the old
-    // read_group grouped those by month.
+    // Odoo 20 refuses a date group without a unit. Month is what earlier
+    // releases use for one.
     final specs = <String, String>{
       for (final field in groupBy)
         field: await _isDateField(model, field, context)
@@ -98,6 +125,7 @@ class OdooReadGroup {
     ];
   }
 
+  /// Whether [field] of [model] is a date or datetime, asked once per field.
   static Future<bool> _isDateField(
     String model,
     String field,

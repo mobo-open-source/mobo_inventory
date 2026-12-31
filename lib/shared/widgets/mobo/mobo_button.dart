@@ -1,24 +1,23 @@
 import 'package:flutter/material.dart';
+import 'package:loading_animation_widget/loading_animation_widget.dart';
 
+import '../../../core/theme/app_theme.dart';
 import '../../design/mobo_tokens.dart';
 
-/// The app's two buttons: one filled, one outlined.
-///
-/// There is no third. A screen that needs a third action has a layout problem,
-/// not a button problem — and every extra weight makes the other two mean less.
-///
-/// Both share their shape, height and label weight, so a Cancel/Save pair sits
-/// level and matches edge for edge. Sizing comes from [MoboSpacing.buttonHeight]
-/// rather than from padding, which is what keeps a one-word button and a
-/// five-word button the same height.
+/// The two looks of a [MoboButton].
 enum MoboButtonVariant {
-  /// The action being invited. One per screen or dialog.
+  /// The main action. Use one per screen or dialog.
   filled,
 
-  /// Everything else — Cancel, Clear, Back.
+  /// Everything else, such as Cancel, Clear or Back.
   outlined,
 }
 
+/// The app's standard button, filled or outlined.
+///
+/// Both variants share their shape, height and label weight, so a Cancel/Save
+/// pair sits level. The button fills the available width by default; set
+/// [expand] to false where the width is unbounded, such as directly in a [Row].
 class MoboButton extends StatelessWidget {
   const MoboButton({
     super.key,
@@ -27,6 +26,7 @@ class MoboButton extends StatelessWidget {
     this.variant = MoboButtonVariant.filled,
     this.icon,
     this.isLoading = false,
+    this.loadingLabel,
     this.expand = true,
     this.danger = false,
   });
@@ -38,6 +38,7 @@ class MoboButton extends StatelessWidget {
     required this.onPressed,
     this.icon,
     this.isLoading = false,
+    this.loadingLabel,
     this.expand = true,
     this.danger = false,
   }) : variant = MoboButtonVariant.filled;
@@ -49,28 +50,33 @@ class MoboButton extends StatelessWidget {
     required this.onPressed,
     this.icon,
     this.isLoading = false,
+    this.loadingLabel,
     this.expand = true,
     this.danger = false,
   }) : variant = MoboButtonVariant.outlined;
 
   final String label;
 
-  /// Null disables the button. A disabled button explains itself by staying in
-  /// place — hiding it instead moves everything else and leaves the user
-  /// wondering what they missed.
+  /// Null disables the button.
+  ///
+  /// Prefer a disabled button over leaving it out, so the layout stays in
+  /// place.
   final VoidCallback? onPressed;
 
   final MoboButtonVariant variant;
   final IconData? icon;
 
-  /// Swaps the label for a spinner and blocks the tap, so a slow save cannot
-  /// be submitted twice.
+  /// Shows a dot animation before [loadingLabel] and blocks taps, so a slow
+  /// save cannot be submitted twice.
   final bool isLoading;
+
+  /// The label while [isLoading], such as "Saving..."; [label] when null.
+  final String? loadingLabel;
 
   /// False sizes the button to its label instead of the available width.
   final bool expand;
 
-  /// For an action that destroys something — delete, archive, sign out.
+  /// Uses the error colour, for an action that destroys something.
   final bool danger;
 
   @override
@@ -80,15 +86,26 @@ class MoboButton extends StatelessWidget {
     final enabled = onPressed != null && !isLoading;
 
     final child = isLoading
-        ? SizedBox(
-            width: 20,
-            height: 20,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: variant == MoboButtonVariant.filled
-                  ? Colors.white
-                  : accent,
-            ),
+        ? Row(
+            mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              LoadingAnimationWidget.staggeredDotsWave(
+                color: variant == MoboButtonVariant.filled
+                    ? Colors.white
+                    : accent,
+                size: 20,
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Text(
+                  loadingLabel ?? label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: MoboType.button(),
+                ),
+              ),
+            ],
           )
         : Row(
             mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
@@ -116,11 +133,19 @@ class MoboButton extends StatelessWidget {
             style: ElevatedButton.styleFrom(
               backgroundColor: accent,
               foregroundColor: Colors.white,
-              disabledBackgroundColor: accent.withValues(alpha: 0.4),
-              disabledForegroundColor: Colors.white70,
+              // Only an inactive button turns grey; a loading one keeps its
+              // colour behind the animation.
+              disabledBackgroundColor: isLoading
+                  ? accent
+                  : AppTheme.disabledButtonFillFor(
+                      Theme.of(context).brightness == Brightness.dark,
+                    ),
+              disabledForegroundColor: isLoading
+                  ? Colors.white
+                  : AppTheme.disabledButtonText,
               elevation: 0,
-              // Flat on press too: a shadow that appears under the finger
-              // reads as the button lifting away from the tap.
+              // Material still raises a pressed button when `elevation` is 0;
+              // this hides that shadow.
               shadowColor: Colors.transparent,
               minimumSize: Size(0, MoboSpacing.buttonHeight),
               padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -153,10 +178,11 @@ class MoboButton extends StatelessWidget {
   }
 }
 
-/// A Cancel/Confirm pair, level and equal width.
+/// An outlined and a filled button side by side at equal width.
 ///
-/// The outlined one leads because the filled one is the action being invited,
-/// and the inviting action belongs under the thumb on the right.
+/// Use it for Cancel/Save pairs; the primary action is on the right. While
+/// [isLoading], the secondary button is disabled and the primary one shows its
+/// progress.
 class MoboButtonRow extends StatelessWidget {
   const MoboButtonRow({
     super.key,
@@ -165,6 +191,7 @@ class MoboButtonRow extends StatelessWidget {
     required this.primaryLabel,
     required this.onPrimary,
     this.isLoading = false,
+    this.loadingLabel,
     this.danger = false,
     this.gap = 12,
   });
@@ -174,6 +201,9 @@ class MoboButtonRow extends StatelessWidget {
   final String primaryLabel;
   final VoidCallback? onPrimary;
   final bool isLoading;
+
+  /// The primary label while [isLoading], such as "Saving...".
+  final String? loadingLabel;
   final bool danger;
   final double gap;
 
@@ -184,7 +214,7 @@ class MoboButtonRow extends StatelessWidget {
         Expanded(
           child: MoboButton.outlined(
             label: secondaryLabel,
-            onPressed: onSecondary,
+            onPressed: isLoading ? null : onSecondary,
           ),
         ),
         SizedBox(width: gap),
@@ -193,6 +223,7 @@ class MoboButtonRow extends StatelessWidget {
             label: primaryLabel,
             onPressed: onPrimary,
             isLoading: isLoading,
+            loadingLabel: loadingLabel,
             danger: danger,
           ),
         ),

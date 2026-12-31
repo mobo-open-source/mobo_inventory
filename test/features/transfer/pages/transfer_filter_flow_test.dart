@@ -42,6 +42,11 @@ class _RecordingTransferProvider extends TransferProvider {
   @override
   bool get canGoToPreviousPage => false;
 
+  // Something to show once a grouping is applied (the real one is filled by
+  // `fetchGroupSummary`, which is a no-op here).
+  @override
+  Map<String, int> get groupSummary => const {'Oct 12, 2026': 3};
+
   @override
   Future<void> fetchTransfers({
     String? searchQuery,
@@ -118,7 +123,9 @@ void main() {
 
     await _openSheet(tester);
     expect(
-      tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Done')).selected,
+      tester
+          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Done'))
+          .selected,
       isTrue,
     );
 
@@ -128,5 +135,63 @@ void main() {
     expect(provider.fetches.last, isEmpty);
     expect(find.text('Active'), findsNothing);
     expect(find.text('No filters applied'), findsOneWidget);
+  });
+
+  testWidgets(
+    'grouping by Date keeps the unit picked: it reaches the provider, '
+    'names the pill, and is selected again when the sheet reopens',
+    (tester) async {
+      setPortraitPhone(tester);
+      final provider = _RecordingTransferProvider();
+      await tester.pumpWidget(_app(provider));
+      await _settle(tester);
+
+      await _openSheet(tester);
+      await tester.tap(find.text('Group By'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Date'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Week'));
+      await tester.pump();
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+
+      expect(provider.selectedGroupBy, 'date:week');
+      expect(find.text('Date (Week)'), findsOneWidget);
+
+      await _openSheet(tester);
+      await tester.tap(find.text('Group By'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Week'))
+            .selected,
+        isTrue,
+      );
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Day'))
+            .selected,
+        isFalse,
+      );
+    },
+  );
+
+  testWidgets('Date with no unit touched groups by day', (tester) async {
+    setPortraitPhone(tester);
+    final provider = _RecordingTransferProvider();
+    await tester.pumpWidget(_app(provider));
+    await _settle(tester);
+
+    await _openSheet(tester);
+    await tester.tap(find.text('Group By'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Date'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+
+    expect(provider.selectedGroupBy, 'date:day');
+    expect(find.text('Date (Day)'), findsOneWidget);
   });
 }

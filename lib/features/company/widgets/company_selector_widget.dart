@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'dart:math' as math;
 import 'package:provider/provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../shared/widgets/toggles/mobo_checkbox.dart';
 import '../../../core/services/session_service.dart';
@@ -9,10 +8,15 @@ import '../providers/company_provider.dart';
 import '../../../shared/widgets/snackbars/custom_snackbar.dart';
 import '../../../main.dart';
 
-/// A comprehensive company selector widget with two modes:
-/// 2. Expanded mode: Bottom sheet with multi-select for allowed companies
+/// Pill showing the active company, which opens the company selection.
+///
+/// The selection is a bottom sheet, or a popover on screens at least 1000 wide.
+/// It sets the active company and the ones whose records are shown.
 class CompanySelectorWidget extends StatefulWidget {
+  /// Accepted but not used.
   final bool showMultiSelect;
+
+  /// Called after a changed selection was applied.
   final VoidCallback? onCompanyChanged;
 
   const CompanySelectorWidget({
@@ -25,22 +29,21 @@ class CompanySelectorWidget extends StatefulWidget {
   State<CompanySelectorWidget> createState() => _CompanySelectorWidgetState();
 }
 
+/// Loads the companies once per account and builds the pill.
 class _CompanySelectorWidgetState extends State<CompanySelectorWidget> {
-  // Tracks which session (userId@serverUrl) we last initialised for.
-  // Null = not yet initialised. On account switch the tuple changes, so the
-  // widget detects it and re-runs `CompanyProvider.initialize()` against the
-  // new session instead of rendering the previous account's company name.
+  /// The account the companies were last loaded for, or null.
+  ///
+  /// Another key means the account changed, so the companies are loaded again
+  /// instead of showing the previous account's.
   String? _initialisedFor;
 
-  // Guards the *automatic* retry-on-error path so a persistent failure (e.g.
-  // the server staying unreachable) retries exactly once instead of looping
-  // forever: initialize() fails -> notifyListeners() -> rebuild -> error is
-  // still non-null -> without this flag we'd schedule another initialize()
-  // immediately, fail again, and repeat indefinitely (looks like it's stuck
-  // "Loading..." because it never actually stops retrying). Manual taps on
-  // the empty-state pill always go through regardless of this flag.
+  /// Whether the automatic retry was used for the current failure.
+  ///
+  /// Without this limit, a server that stays unreachable would be asked again
+  /// on every rebuild.
   bool _hasAutoRetriedThisFailure = false;
 
+  /// Identifies the signed-in account, or null when signed out.
   String? _sessionKey(SessionService session) {
     final s = session.currentSession;
     if (s == null) return null;
@@ -53,21 +56,16 @@ class _CompanySelectorWidgetState extends State<CompanySelectorWidget> {
       builder: (context, provider, session, _) {
         final sessionKey = _sessionKey(session);
 
-        // Re-run initialize when: first mount with no data, the logged-in user
-        // changed (account switch), or the previous attempt failed (e.g. the
-        // server was unreachable) — otherwise a single failed load would leave
-        // the pill permanently stuck on "No companies" for the rest of the
-        // session. Skip while already loading, skip once companies are
-        // successfully loaded (avoid refetching on every tab switch), and
-        // only auto-retry a given failure once to avoid retry-fail-retry
-        // looping (the dashboard's own Retry action also re-triggers this
-        // provider directly, so there's still a way to recover manually).
-        final isNewSession = sessionKey != null && sessionKey != _initialisedFor;
+        // Load on the first build, after an account switch, and once more after
+        // a failed attempt. Companies already loaded are not fetched again.
+        final isNewSession =
+            sessionKey != null && sessionKey != _initialisedFor;
         if (isNewSession) {
           _initialisedFor = sessionKey;
           _hasAutoRetriedThisFailure = false;
         }
-        final shouldAutoRetry = provider.companies.isEmpty &&
+        final shouldAutoRetry =
+            provider.companies.isEmpty &&
             !provider.isLoading &&
             (isNewSession ||
                 (provider.error != null && !_hasAutoRetriedThisFailure));
@@ -164,13 +162,12 @@ class _CompanySelectorWidgetState extends State<CompanySelectorWidget> {
     );
   }
 
-
   Widget _buildCompactDropdown(BuildContext context, CompanyProvider provider) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = isDark ? Colors.white70 : Colors.black87;
-    final rawName = provider.selectedCompany?['name']?.toString() ?? 'Select Company';
+    final rawName =
+        provider.selectedCompany?['name']?.toString() ?? 'Select Company';
     final displayName = formatCompanyName(rawName);
-
 
     return InkWell(
       onTap: () => _showDropdownMenu(context, provider),
@@ -226,21 +223,13 @@ class _CompanySelectorWidgetState extends State<CompanySelectorWidget> {
     );
   }
 
-
-
   void _showDropdownMenu(BuildContext context, CompanyProvider provider) async {
-    // Always refetch on open to ensure we display up-to-date companies
-    // Fire-and-forget so the UI opens immediately but shows a spinner while loading
-    // This will set provider.isLoading = true and the compact button shows spinner
-    // The dropdown content will rebuild via Provider/Consumer if used inside
-    // broader widgets; here we keep it simple and rely on provider state
-    // management to refresh the entries.
+    // Refreshed on every opening, without holding the sheet back.
     // ignore: unawaited_futures
     provider.initialize();
     final screenSize = MediaQuery.of(context).size;
-    // Use bottom sheet on very narrow screens
     if (screenSize.width < 1000) {
-      // Same width cap as the filter sheet, so rows aren't stretched across a
+      // Same width cap as the filter sheet, so rows are not stretched across a
       // phone in landscape.
       final sheetWidth = math.min(screenSize.width, 640.0);
       await showModalBottomSheet(
@@ -254,37 +243,29 @@ class _CompanySelectorWidgetState extends State<CompanySelectorWidget> {
           final isDark = Theme.of(context).brightness == Brightness.dark;
           return Container(
             decoration: BoxDecoration(
-              color: isDark ? AppTheme.darkSurface : Colors.grey[50],
+              color: isDark ? Colors.grey[900] : Colors.white,
               borderRadius: const BorderRadius.vertical(
                 top: Radius.circular(AppRadius.lg),
               ),
             ),
-            padding: const EdgeInsets.only(bottom: 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 12, bottom: 8),
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: isDark ? Colors.grey[700] : Colors.grey[300],
-                      borderRadius: BorderRadius.circular(2),
+            padding: const EdgeInsets.only(top: 8, bottom: 16),
+            // Keeps the buttons clear of the system gesture bar.
+            child: SafeArea(
+              top: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // On a short screen the list shrinks and scrolls instead of
+                  // overflowing.
+                  Flexible(
+                    child: _CompanyDropdownContent(
+                      provider: provider,
+                      onCompanyChanged: widget.onCompanyChanged,
+                      width: sheetWidth,
                     ),
                   ),
-                ),
-                // Flexible: on a short screen (a phone in landscape) the list
-                // shrinks to the sheet's height and scrolls, rather than
-                // keeping its 480px cap and overflowing.
-                Flexible(
-                  child: _CompanyDropdownContent(
-                    provider: provider,
-                    onCompanyChanged: widget.onCompanyChanged,
-                    width: sheetWidth, // take full width inside sheet
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           );
         },
@@ -292,7 +273,7 @@ class _CompanySelectorWidgetState extends State<CompanySelectorWidget> {
       return;
     }
 
-    // Popover for wider screens; clamp within viewport and set responsive width
+    // Popover for wider screens, kept inside the viewport.
     final RenderBox button = context.findRenderObject() as RenderBox;
     final RenderBox overlay =
         Navigator.of(context).overlay!.context.findRenderObject() as RenderBox;
@@ -353,12 +334,15 @@ class _CompanySelectorWidgetState extends State<CompanySelectorWidget> {
       },
     );
   }
+
+  /// Returns the part of [name] in parentheses, or the whole name.
   String formatCompanyName(String name) {
     final match = RegExp(r'\(([^)]+)\)').firstMatch(name);
     return match != null ? match.group(1)! : name;
   }
 }
 
+/// Company list with checkboxes, and the Reset and Confirm buttons.
 class _CompanyDropdownContent extends StatefulWidget {
   final CompanyProvider provider;
   final VoidCallback? onCompanyChanged;
@@ -375,6 +359,7 @@ class _CompanyDropdownContent extends StatefulWidget {
       _CompanyDropdownContentState();
 }
 
+/// Holds the selection until the user confirms it.
 class _CompanyDropdownContentState extends State<_CompanyDropdownContent> {
   late int _tempSelectedCompanyId;
   late Set<int> _tempAllowedCompanyIds;
@@ -384,13 +369,42 @@ class _CompanyDropdownContentState extends State<_CompanyDropdownContent> {
   @override
   void initState() {
     super.initState();
+    _readSelection();
+  }
+
+  /// Starts over from the selection the provider holds.
+  void _readSelection() {
     _tempSelectedCompanyId = widget.provider.selectedCompanyId ?? -1;
     _tempAllowedCompanyIds = widget.provider.selectedAllowedCompanyIds.toSet();
   }
 
+  /// Goes back to the user's current company in Odoo, alone.
+  Future<void> _onReset() async {
+    setState(() => _resetting = true);
+    try {
+      final synced = await widget.provider.initialize(keepAllowed: false);
+      if (!mounted) return;
+      setState(_readSelection);
+      final snackContext = navigatorKey.currentContext;
+      if (snackContext == null || !snackContext.mounted) return;
+      if (synced) {
+        CustomSnackbar.showSuccess(snackContext, 'Synced with server');
+      } else {
+        CustomSnackbar.showError(
+          snackContext,
+          'Could not reach the server. Showing the companies saved on this device.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _resetting = false);
+    }
+  }
+
+  /// Applies what changed in the selection, then closes the list.
   void _onConfirm() async {
-    // If nothing changed, just close
-    final noActiveChange = _tempSelectedCompanyId == widget.provider.selectedCompanyId;
+    // No company can be picked yet while none is known (-1).
+    final noActiveChange =
+        _tempSelectedCompanyId == (widget.provider.selectedCompanyId ?? -1);
     final noAllowedChange = _setEquals(
       _tempAllowedCompanyIds,
       widget.provider.selectedAllowedCompanyIds.toSet(),
@@ -401,30 +415,24 @@ class _CompanyDropdownContentState extends State<_CompanyDropdownContent> {
     }
 
     setState(() => _applying = true);
-    bool changed = false;
-
     try {
-      // 1. Switch active company if changed
       if (!noActiveChange) {
         await widget.provider.switchCompany(_tempSelectedCompanyId);
-        changed = true;
+        // Refused: stay open, where the list shows the reason.
+        if (widget.provider.error != null) {
+          _readSelection();
+          return;
+        }
       }
-
       if (!noAllowedChange) {
         await widget.provider.setAllowedCompanies(
           _tempAllowedCompanyIds.toList(),
         );
-        changed = true;
       }
-
-      if (changed) {
-        widget.onCompanyChanged?.call();
-      }
+      widget.onCompanyChanged?.call();
+      if (mounted) Navigator.pop(context);
     } finally {
-      if (mounted) {
-        setState(() => _applying = false);
-        Navigator.pop(context);
-      }
+      if (mounted) setState(() => _applying = false);
     }
   }
 
@@ -447,7 +455,6 @@ class _CompanyDropdownContentState extends State<_CompanyDropdownContent> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Error banner (if any)
           if (widget.provider.error != null)
             Container(
               margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
@@ -481,7 +488,6 @@ class _CompanyDropdownContentState extends State<_CompanyDropdownContent> {
                 ],
               ),
             ),
-          // Company list
           Flexible(
             child: ListView.builder(
               shrinkWrap: true,
@@ -496,22 +502,25 @@ class _CompanyDropdownContentState extends State<_CompanyDropdownContent> {
                 final isAllowed = _tempAllowedCompanyIds.contains(companyId);
 
                 return Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 6,
+                  ),
                   child: Material(
                     color: isActive
-                        ? (isDark
-                              ? Colors.white.withValues(alpha: 0.1)
-                              : primaryColor.withValues(alpha: 0.1))
+                        ? primaryColor.withValues(alpha: 0.1)
                         : Colors.transparent,
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(14),
                     child: InkWell(
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: _applying ? null : () {
-                        setState(() {
-                          _tempSelectedCompanyId = companyId;
-                          _tempAllowedCompanyIds.add(companyId);
-                        });
-                      },
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: _applying
+                          ? null
+                          : () {
+                              setState(() {
+                                _tempSelectedCompanyId = companyId;
+                                _tempAllowedCompanyIds.add(companyId);
+                              });
+                            },
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 16,
@@ -527,7 +536,7 @@ class _CompanyDropdownContentState extends State<_CompanyDropdownContent> {
                                   fontWeight: isActive
                                       ? FontWeight.w600
                                       : FontWeight.normal,
-                                  color: isDark ? Colors.white70 : Colors.black87,
+                                  color: isDark ? Colors.white : Colors.black87,
                                 ),
                               ),
                             ),
@@ -542,16 +551,19 @@ class _CompanyDropdownContentState extends State<_CompanyDropdownContent> {
                                     : (companyId == _tempSelectedCompanyId)
                                     ? null
                                     : (val) {
-                                  setState(() {
-                                    if (val == true) {
-                                      _tempAllowedCompanyIds.add(companyId);
-                                    } else {
-                                      _tempAllowedCompanyIds.remove(companyId);
-                                    }
-                                  });
-                                },
+                                        setState(() {
+                                          if (val == true) {
+                                            _tempAllowedCompanyIds.add(
+                                              companyId,
+                                            );
+                                          } else {
+                                            _tempAllowedCompanyIds.remove(
+                                              companyId,
+                                            );
+                                          }
+                                        });
+                                      },
                                 size: 26,
-                                radius: AppRadius.xs,
                               ),
                             ),
                             const SizedBox(width: 8),
@@ -564,51 +576,25 @@ class _CompanyDropdownContentState extends State<_CompanyDropdownContent> {
               },
             ),
           ),
-          // Action Buttons
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
             child: Row(
               children: [
                 Expanded(
                   child: SizedBox(
                     height: 48,
                     child: OutlinedButton(
-                      onPressed: (_applying || _resetting)
-                          ? null
-                          : () async {
-                              setState(() => _resetting = true);
-                              try {
-                                final prefs = await SharedPreferences.getInstance();
-                                await prefs.remove('selected_allowed_company_ids');
-                                await prefs.remove('selected_company_id');
-
-                                await widget.provider.initialize();
-                                if (mounted) {
-                                  setState(() {
-                                    _tempSelectedCompanyId =
-                                        widget.provider.selectedCompanyId ?? -1;
-                                    _tempAllowedCompanyIds = widget
-                                        .provider
-                                        .selectedAllowedCompanyIds
-                                        .toSet();
-                                  });
-                                  final ctx = navigatorKey.currentContext;
-                                  if (ctx != null && ctx.mounted) {
-                                    CustomSnackbar.showSuccess(ctx, 'Synced with server');
-                                  }
-                                }
-                              } finally {
-                                if (mounted) setState(() => _resetting = false);
-                              }
-                            },
+                      onPressed: (_applying || _resetting) ? null : _onReset,
                       style: OutlinedButton.styleFrom(
                         foregroundColor: primaryColor,
                         minimumSize: const Size(double.infinity, 48),
                         padding: EdgeInsets.zero,
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(AppRadius.md),
+                          borderRadius: BorderRadius.circular(
+                            AppRadius.control,
+                          ),
                         ),
-                        side: BorderSide(color: primaryColor, width: 1.5),
+                        side: BorderSide(color: primaryColor, width: 1.2),
                       ),
                       child: _resetting
                           ? SizedBox(
@@ -616,13 +602,15 @@ class _CompanyDropdownContentState extends State<_CompanyDropdownContent> {
                               height: 14,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2,
-                                valueColor: AlwaysStoppedAnimation<Color>(primaryColor),
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                  primaryColor,
+                                ),
                               ),
                             )
                           : Text(
                               'Reset',
                               style: TextStyle(
-                                fontWeight: FontWeight.w500,
+                                fontWeight: FontWeight.w600,
                                 fontSize: 16,
                                 color: primaryColor,
                               ),
@@ -637,12 +625,14 @@ class _CompanyDropdownContentState extends State<_CompanyDropdownContent> {
                     child: ElevatedButton(
                       onPressed: () {
                         final noActiveChange =
-                            _tempSelectedCompanyId == widget.provider.selectedCompanyId;
+                            _tempSelectedCompanyId ==
+                            (widget.provider.selectedCompanyId ?? -1);
                         final noAllowedChange = _setEquals(
                           _tempAllowedCompanyIds,
                           widget.provider.selectedAllowedCompanyIds.toSet(),
                         );
-                        final disabled = _applying ||
+                        final disabled =
+                            _applying ||
                             _resetting ||
                             widget.provider.isSwitching ||
                             (noActiveChange && noAllowedChange);
@@ -655,11 +645,13 @@ class _CompanyDropdownContentState extends State<_CompanyDropdownContent> {
                         foregroundColor: Colors.white,
                         padding: EdgeInsets.zero,
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(AppRadius.md),
+                          borderRadius: BorderRadius.circular(
+                            AppRadius.control,
+                          ),
                         ),
                       ),
                       child: _applying
-                          ? const Row(
+                          ? Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
                                 SizedBox(
@@ -667,18 +659,18 @@ class _CompanyDropdownContentState extends State<_CompanyDropdownContent> {
                                   height: 14,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2,
-                                    valueColor: AlwaysStoppedAnimation<Color>(
-                                      Colors.white,
-                                    ),
+                                    valueColor:
+                                        const AlwaysStoppedAnimation<Color>(
+                                          Colors.white,
+                                        ),
                                   ),
                                 ),
-                                SizedBox(width: 8),
-                                Text(
+                                const SizedBox(width: 8),
+                                const Text(
                                   'Applying...',
                                   style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
                               ],
@@ -686,9 +678,8 @@ class _CompanyDropdownContentState extends State<_CompanyDropdownContent> {
                           : const Text(
                               'Confirm',
                               style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13,
                               ),
                             ),
                     ),

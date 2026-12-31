@@ -15,20 +15,17 @@ import '../../../core/services/session_service.dart';
 import '../../../core/utils/module_missing_dialog.dart';
 import '../../../shared/widgets/dialogs/access_denied_dialog.dart';
 import '../services/totp_http_login_service.dart';
+import '../utils/server_url_failure.dart';
 import '../widgets/totp_webview_fallback.dart';
 import 'login_layout.dart' show DatabaseExpiry;
 
-/// TOTP (two-factor authentication) page: collects the six-digit code and
+/// Two-factor authentication (TOTP) page: collects the six-digit code and
 /// completes the Odoo login with it.
 ///
-/// The login is driven by [OdooTotpHttpClient] as three ordinary form
-/// requests. The first two — the ones that need only the password — are sent
-/// the moment this page opens, while the user is still reaching for their
-/// authenticator app, so by the time a code is typed only one round trip is
-/// left.
-///
-/// [TotpWebViewFallback] takes over for servers whose login pages that client
-/// does not recognise. On a standard Odoo server no WebView is ever created.
+/// [OdooTotpHttpClient] drives the login. The requests that need only the
+/// password are sent as soon as this page opens, so one round trip is left once
+/// the code is typed. [TotpWebViewFallback] takes over for servers whose login
+/// pages that client does not recognise.
 class TotpPage extends StatefulWidget {
   final String serverUrl;
   final String database;
@@ -36,10 +33,11 @@ class TotpPage extends StatefulWidget {
   final String password;
   final String protocol;
 
-  /// True when this TOTP verification is part of adding a second account, or
-  /// switching to a stored one, rather than a fresh sign-in. A
-  /// module-missing/access-denied rejection then returns to the account that
-  /// was already signed in instead of leaving the user on a dead-end page.
+  /// Whether this verification adds a second account, or switches to a stored
+  /// one, rather than being a fresh sign-in.
+  ///
+  /// A refused account then returns the user to the one that was already signed
+  /// in.
   final bool isAddingAccount;
 
   const TotpPage({
@@ -56,6 +54,7 @@ class TotpPage extends StatefulWidget {
   State<TotpPage> createState() => _TotpPageState();
 }
 
+/// Runs the two-factor login and holds its progress.
 class _TotpPageState extends State<TotpPage> {
   final _totpController = TextEditingController();
   final _formKey = GlobalKey<FormState>();
@@ -68,9 +67,8 @@ class _TotpPageState extends State<TotpPage> {
   /// Only created for servers the HTTP client could not drive.
   TotpWebViewFallbackController? _webViewFallback;
 
-  /// Completes when a code can be submitted. Awaited by [_submitTotp] so a
-  /// user who types faster than the handshake still gets a single, seamless
-  /// wait rather than a failed attempt.
+  /// Completes when a code can be submitted. [_submitTotp] awaits it, so a user
+  /// who types faster than the handshake just waits a little longer.
   late Future<void> _preparation;
 
   /// Blocking overlay, fallback only — the HTTP handshake never shows one.
@@ -84,11 +82,11 @@ class _TotpPageState extends State<TotpPage> {
   /// unreachable server). The next Authenticate tap starts it over.
   bool _blocked = false;
 
-  /// A session the server issued without ever asking for a code, i.e.
-  /// two-factor is no longer enabled for this account. Held rather than only
-  /// acted on, so a code submitted in the same moment finishes with this
-  /// session instead of being sent to a server that is no longer expecting
-  /// one.
+  /// A session the server issued without asking for a code, because two-factor
+  /// is no longer enabled for this account.
+  ///
+  /// Kept so that a code submitted at the same moment finishes with this
+  /// session instead of being sent to a server that no longer expects one.
   String? _sessionWithoutCode;
 
   String? _error;
@@ -106,17 +104,12 @@ class _TotpPageState extends State<TotpPage> {
     super.dispose();
   }
 
-  // ---------------------------------------------------------------------
-  // Login flow
-  // ---------------------------------------------------------------------
-
-  /// Sends the password half of the login — everything that does not need
-  /// the user's code — so only the code submission is left by the time they
-  /// have one. Never throws: every outcome is reported through the UI state.
+  /// Sends the password half of the login, so only the code is left to submit.
+  ///
+  /// Never throws: every outcome is reported through the UI state.
   Future<void> _prepare() async {
     if (_webViewFallback != null) {
-      // This server already turned out not to be one the HTTP client can
-      // drive; replay the WebView rather than re-testing that.
+      // The HTTP client cannot drive this server, so replay the WebView.
       await _startWebViewFallback();
       return;
     }
@@ -135,16 +128,13 @@ class _TotpPageState extends State<TotpPage> {
         password: widget.password,
       );
     } on TotpHandshakeUnsupported {
-      // A login flow this client does not drive — hand over to the WebView,
-      // which renders whatever the server actually serves.
       await _startWebViewFallback();
       return;
     } on SocketException {
       await _startWebViewFallback();
       return;
-    } on HandshakeException {
-      // A certificate Dart refuses but the WebView is configured to accept.
-      await _startWebViewFallback();
+    } on TlsException catch (e) {
+      _fail(serverUrlErrorMessage(e, scheme: widget.serverUrl));
       return;
     } on TimeoutException {
       _fail('The server took too long to respond. Please try again.');
@@ -161,9 +151,8 @@ class _TotpPageState extends State<TotpPage> {
         break;
 
       case TotpHandshakeOutcome.authenticated:
-        // Two-factor is no longer switched on for this account, and the
-        // password alone signed it in. [_signInWithoutCode] still verifies
-        // the session with the server before it is kept.
+        // Two-factor is no longer on for this account. [_signInWithoutCode]
+        // still verifies the session before it is kept.
         await _signInWithoutCode(handshake.sessionId!);
 
       case TotpHandshakeOutcome.credentialsRejected:
@@ -175,13 +164,11 @@ class _TotpPageState extends State<TotpPage> {
     }
   }
 
-  /// Signs in with a session the server issued without asking for a code,
-  /// which happens only when two-factor is no longer enabled for this
-  /// account.
+  /// Signs in with a session the server issued without asking for a code, which
+  /// only happens when two-factor is no longer enabled for this account.
   Future<void> _signInWithoutCode(String sessionId) async {
     _sessionWithoutCode = sessionId;
-    // A submission already in flight picks this session up itself once it is
-    // done waiting on the handshake, so this stays out of its way.
+    // A submission already in flight picks this session up itself.
     if (_verifying || !mounted) return;
     setState(() => _verifying = true);
     try {
@@ -202,17 +189,17 @@ class _TotpPageState extends State<TotpPage> {
     setState(() {
       _httpClient = null;
       _webViewFallback = fallback;
-      // The only path that still shows the overlay: driving the real login
-      // pages means two full page loads before a code can be sent.
+      // Only this path shows the overlay: it loads two full pages before a code
+      // can be sent.
       _loading = true;
     });
 
     try {
-      await fallback.ready;
+      await fallback.ready.timeout(const Duration(seconds: 60));
     } catch (_) {
       _fail(
-        'Could not reach the sign-in page on this server. Please check your '
-        'connection and try again.',
+        'Could not complete the sign-in page on this server. Please check your '
+        'details and connection, and try again.',
       );
       return;
     }
@@ -221,6 +208,10 @@ class _TotpPageState extends State<TotpPage> {
     setState(() => _loading = false);
   }
 
+  /// Sends the typed code and finishes the login.
+  ///
+  /// Starts the handshake over first when it failed, and once more when the
+  /// server says it has expired.
   Future<void> _submitTotp() async {
     if (_verifying) return;
 
@@ -237,23 +228,20 @@ class _TotpPageState extends State<TotpPage> {
 
     try {
       if (_blocked) {
-        // The last attempt to reach the server failed outright. Start the
-        // whole flow over rather than leaving this button dead.
+        // The last attempt failed outright, so start the whole flow over.
         setState(() => _blocked = false);
         _preparation = _prepare();
       }
 
-      // Normally already finished — the handshake ran while the code was
-      // being read off the authenticator app.
+      // Normally already done: it ran while the code was being read.
       await _preparation;
       if (!await _readyToSendCode()) return;
 
       var submission = await _sendCode(totp);
 
       if (submission.outcome == TotpSubmitOutcome.handshakeExpired) {
-        // The partial session aged out while this screen sat open. Replay
-        // the password step and resend the same code, which is still inside
-        // its own validity window.
+        // The partial session aged out while this screen was open. Replay the
+        // password step and resend the code, which is still valid.
         _preparation = _prepare();
         await _preparation;
         if (!await _readyToSendCode()) return;
@@ -288,10 +276,10 @@ class _TotpPageState extends State<TotpPage> {
     }
   }
 
-  /// Whether the code still has anywhere to go once the handshake has
-  /// settled. A handshake that came back already signed in finishes the
-  /// login here instead — sending a code to a server that is no longer
-  /// expecting one would only fail.
+  /// Whether the code can still be sent once the handshake has settled.
+  ///
+  /// A handshake that came back already signed in finishes the login here
+  /// instead: that server no longer expects a code.
   Future<bool> _readyToSendCode() async {
     if (!mounted || _blocked) return false;
 
@@ -303,9 +291,8 @@ class _TotpPageState extends State<TotpPage> {
     return true;
   }
 
-  /// Submits [code] through whichever transport is driving this login,
-  /// switching to the WebView fallback if the HTTP one turns out not to
-  /// handle this server's TOTP form after all.
+  /// Submits [code] through whichever transport drives this login, switching to
+  /// the WebView when the HTTP client cannot handle this server's form.
   Future<TotpSubmission> _sendCode(String code) async {
     final client = _httpClient;
     if (client != null) {
@@ -330,10 +317,8 @@ class _TotpPageState extends State<TotpPage> {
   /// Verifies the session the server issued, keeps it, and lands the user in
   /// the app.
   Future<void> _completeLogin(String sessionId) async {
-    // The only authoritative check: ask Odoo whether this session is
-    // actually authenticated, and as the expected user. A cookie or a
-    // redirect on its own can't tell a verified session apart from one that
-    // skipped the challenge entirely.
+    // Only Odoo can tell whether this session is signed in, and as whom. A
+    // cookie or a redirect looks the same when the code was skipped.
     final sessionInfo = await OdooTotpHttpClient.fetchSessionInfo(
       serverUrl: widget.serverUrl,
       sessionId: sessionId,
@@ -346,14 +331,12 @@ class _TotpPageState extends State<TotpPage> {
         uid is int &&
         uid > 0 &&
         (sessionLogin == null ||
-            sessionLogin.toLowerCase() ==
-                widget.username.trim().toLowerCase());
+            sessionLogin.toLowerCase() == widget.username.trim().toLowerCase());
 
     if (!isVerified) {
       if (!mounted) return;
       if (_sessionWithoutCode == sessionId) {
-        // Nothing for the user to retype: this session came from a server
-        // that never asked for a code, so a fresh one would go nowhere.
+        // No code was asked for, so there is nothing for the user to retype.
         _sessionWithoutCode = null;
         _fail('Sign-in could not be completed. Please try again.');
       } else {
@@ -368,26 +351,24 @@ class _TotpPageState extends State<TotpPage> {
     );
     if (!mounted || !saved) return;
 
-    // Data from a previously active account is cleared by
-    // AccountChangeListener as soon as this session is committed.
+    // AccountChangeListener clears the previous account's data as soon as this
+    // session is committed.
 
-    // `go`, not `pop`: this replaces the whole login stack underneath —
-    // including this imperatively pushed page — with the app itself.
+    // `go`, not `pop`: it replaces the whole login stack, including this page.
     context.goNamed(AppRoutes.app);
   }
 
-  /// Persists the session established by the TOTP login, then gates it behind
-  /// the same module/access checks every other login path in this app
-  /// enforces. Returns true only when the session is kept; on a false return
-  /// the caller must not navigate — a dialog (module missing/access denied)
-  /// already tells the user what happened.
+  /// Saves the session of the TOTP login once it passes the expiry, module and
+  /// access checks every sign-in path enforces.
+  ///
+  /// Returns true only when the session is kept. On false the caller must not
+  /// navigate: a dialog or an error already tells the user why.
   Future<bool> _saveSessionData({
     required String sessionId,
     required Map<String, dynamic> sessionInfo,
   }) async {
-    // An expired database is refused before anything else, and before this
-    // session is established locally at all. [sessionInfo] is the server's
-    // own `get_session_info` answer for it, so no extra request is needed.
+    // Checked before the session is kept at all. [sessionInfo] is the server's
+    // own answer, so no extra request is needed.
     if (DatabaseExpiry.isExpiredSessionInfo(sessionInfo)) {
       if (!mounted) return false;
       setState(() => _error = null);
@@ -399,23 +380,29 @@ class _TotpPageState extends State<TotpPage> {
       return false;
     }
 
-    // Snapshotted before this TOTP session is established: if the
-    // module/access checks that follow reject it, this is what gets restored
-    // so the active client is never left pointed at a rejected account.
+    // Restored when a check below rejects this account.
     final previousSession = await OdooSessionManager.getCurrentSession();
 
-    // Held in memory only until the checks below pass. Nothing about this
-    // account — not the session, not its password — reaches the device
-    // before this app has agreed it can be used.
+    // Empty when the server picks its own database; the session names it.
+    final database = widget.database.isNotEmpty
+        ? widget.database
+        : '${sessionInfo['db'] ?? ''}';
+    if (database.isEmpty) {
+      _fail('Sign-in could not be completed. Please try again.');
+      return false;
+    }
+
+    // Held in memory only until the checks below pass, so a refused account
+    // leaves nothing on the device.
     OdooSessionManager.beginProvisionalSession();
 
     final bool success;
     try {
       success = await OdooSessionManager.loginAndSaveSession(
         serverUrl: widget.serverUrl,
-        database: widget.database,
+        database: database,
         userLogin: widget.username.trim(),
-        password: widget.password.trim(),
+        password: widget.password,
         sessionId: sessionId,
         serverVersion: sessionInfo['server_version']?.toString(),
       );
@@ -434,9 +421,8 @@ class _TotpPageState extends State<TotpPage> {
       return false;
     }
 
-    // Module is checked first: a server missing Inventory is always reported
-    // as that, rather than blamed on the user's own access rights. Portal
-    // access is only checked once the module is confirmed present.
+    // Module before portal: a missing module must not be blamed on the user's
+    // access rights.
     final accessService = InventoryAccessService();
 
     final inventoryInstalled = await accessService.isInventoryModuleInstalled();
@@ -464,19 +450,21 @@ class _TotpPageState extends State<TotpPage> {
       return false;
     }
 
-    // Cleared every check — write the session through and register the
-    // account so it appears in the account switcher. Registering earlier
-    // listed an account that a failed check then rolled the session back
-    // from, leaving the switcher and the session manager disagreeing about
-    // which account this app is signed in to.
+    // Going back while the checks ran cancels the sign-in.
+    if (!mounted) {
+      await OdooSessionManager.discardProvisionalSession(previousSession);
+      return false;
+    }
+
+    // Register the account only now: an earlier entry would stay in the account
+    // switcher after a failed check.
     await OdooSessionManager.commitProvisionalSession();
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('logoutAction');
-    await prefs.setString('sessionId', sessionId);
     await prefs.setString('username', widget.username);
     await prefs.setString('url', widget.serverUrl);
-    await prefs.setString('database', widget.database);
+    await prefs.setString('database', database);
     await prefs.setBool('logoutAction', false);
     await prefs.setBool('isLoggedIn', true);
     await prefs.setInt('loginTimestamp', DateTime.now().millisecondsSinceEpoch);
@@ -486,7 +474,7 @@ class _TotpPageState extends State<TotpPage> {
       if (currentSession != null) {
         await SessionService.instance.storeAccount(
           currentSession,
-          widget.password.trim(),
+          widget.password,
           markAsCurrent: true,
         );
         if (widget.isAddingAccount) {
@@ -498,12 +486,11 @@ class _TotpPageState extends State<TotpPage> {
     return true;
   }
 
-  /// Where a rejected account leaves the user once they close the dialog.
+  /// Leaves the page after a rejected account's dialog is closed.
   ///
-  /// An add-account/switch flow returns to the account that was already
-  /// signed in — it was restored by [discardProvisionalSession] above. A
-  /// fresh sign-in has no account to go back to, so it goes to the login
-  /// flow, which is what the dialog's own "Back to Login" button says.
+  /// An add-account or switch flow returns to the account that was already
+  /// signed in, which [_saveSessionData] restored. A fresh sign-in has none, so
+  /// it goes back to the login flow.
   void _leaveRejectedFlow() {
     if (!mounted) return;
     context.goNamed(
@@ -511,18 +498,15 @@ class _TotpPageState extends State<TotpPage> {
     );
   }
 
-  // ---------------------------------------------------------------------
-  // Error state
-  // ---------------------------------------------------------------------
-
   void _showError(String message) {
     if (!mounted) return;
     setState(() => _error = message);
   }
 
-  /// A failure no retyped code can get past on its own. Lifts any overlay so
-  /// the screen shows [message]; the next Authenticate tap starts the whole
-  /// flow over.
+  /// Reports a failure that typing the code again cannot fix.
+  ///
+  /// Lifts any overlay so the screen shows [message]; the next Authenticate tap
+  /// starts the whole flow over.
   void _fail(String message) {
     if (!mounted) return;
     setState(() {
@@ -531,10 +515,6 @@ class _TotpPageState extends State<TotpPage> {
       _loading = false;
     });
   }
-
-  // ---------------------------------------------------------------------
-  // UI
-  // ---------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -554,8 +534,8 @@ class _TotpPageState extends State<TotpPage> {
                     fit: BoxFit.cover,
                     colorFilter: ColorFilter.mode(
                       isDark
-                          ? Colors.black.withOpacity(1)
-                          : Colors.white.withOpacity(1),
+                          ? Colors.black.withValues(alpha: 1)
+                          : Colors.white.withValues(alpha: 1),
                       BlendMode.dstATop,
                     ),
                   ),
@@ -566,9 +546,8 @@ class _TotpPageState extends State<TotpPage> {
 
           if (_webViewFallback != null)
             TotpWebViewFallback(
-              // Keyed on the controller so restarting the fallback builds a
-              // fresh WebView bound to the new controller, rather than
-              // leaving the old State attached to the old one.
+              // A new controller builds a new WebView, rather than leaving the
+              // old State attached to the old controller.
               key: ObjectKey(_webViewFallback),
               controller: _webViewFallback!,
               serverUrl: widget.serverUrl,
@@ -578,10 +557,8 @@ class _TotpPageState extends State<TotpPage> {
               onAuthenticated: _signInWithoutCode,
             ),
 
-          // The Scaffold doesn't resize for the keyboard (so the background
-          // stays put), so the form's viewport is lifted above the keyboard
-          // here instead. Without it the code field sat behind the keyboard
-          // while typing, and the form overflowed in landscape.
+          // The Scaffold does not resize for the keyboard, so the background
+          // stays put; the form is lifted above the keyboard here instead.
           Positioned.fill(
             child: Padding(
               padding: EdgeInsets.only(
@@ -669,8 +646,7 @@ class _TotpPageState extends State<TotpPage> {
   }
 
   Widget _buildHeader() {
-    // A phone in landscape: tighter so the code field and button fit
-    // without scrolling past the header first.
+    // Tighter for a phone in landscape, so the code field and button fit.
     final compact = MediaQuery.sizeOf(context).height < 500;
 
     return Column(
@@ -870,5 +846,4 @@ class _TotpPageState extends State<TotpPage> {
       ),
     );
   }
-
 }

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:provider/provider.dart';
+import '../../../core/odoo/odoo_read_group.dart';
+import '../../../shared/widgets/cards/group_section_card.dart';
 import '../../../shared/widgets/loaders/list_shimmer.dart';
 import '../../../shared/widgets/pagination/pagination_controls.dart';
 import '../providers/manufacturing_provider.dart';
@@ -15,12 +17,8 @@ import '../../../shared/widgets/search/mobo_search_filter_bar.dart';
 import '../../../shared/widgets/layout/collapsible_header_layout.dart';
 import '../../../core/utils/debouncer.dart';
 import '../../../core/services/haptics_service.dart';
-import '../../../core/theme/app_theme.dart';
 
-/// A screen for managing and tracking manufacturing orders (MOs).
-///
-/// Provides a comprehensive list view with real-time status tracking,
-/// date filtering, and grouping by state for production oversight.
+/// Manufacturing order list with search, filters, grouping and paging.
 class ManufacturingListScreen extends StatefulWidget {
   const ManufacturingListScreen({super.key});
 
@@ -29,11 +27,15 @@ class ManufacturingListScreen extends StatefulWidget {
       _ManufacturingListScreenState();
 }
 
+/// Holds the search box and which groups are open or loading.
 class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
   final TextEditingController _searchController = TextEditingController();
   final Debouncer _searchDebouncer = Debouncer(milliseconds: 500);
   final Map<String, bool> _expandedGroups = {};
   bool _allGroupsExpanded = false;
+
+  /// Expanded groups whose first orders are being fetched.
+  final Set<String> _loadingGroups = {};
 
   @override
   void initState() {
@@ -59,18 +61,22 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
   void _onSearchChanged() {
     _searchDebouncer.run(() {
       if (!mounted) return;
-      context.read<ManufacturingProvider>().fetchProductions(
-        searchQuery: _searchController.text.trim(),
-        forceRefresh: true,
-      );
+      final provider = context.read<ManufacturingProvider>();
+      final query = _searchController.text.trim();
+      if (query == provider.searchQuery) return;
+      provider.fetchProductions(searchQuery: query, forceRefresh: true);
+      if (provider.selectedGroupBy != null) provider.fetchGroupSummary();
       HapticsService.light();
     });
   }
 
+  /// Reloads the list, bringing the default Confirmed filter back when no
+  /// filter is on.
   Future<void> _onRefresh() async {
-    await context.read<ManufacturingProvider>().fetchProductions(
-      forceRefresh: true,
-    );
+    final provider = context.read<ManufacturingProvider>();
+    provider.restoreDefaultFilters();
+    await provider.fetchProductions(forceRefresh: true);
+    if (provider.selectedGroupBy != null) await provider.fetchGroupSummary();
   }
 
   bool _hasActiveFilter(ManufacturingProvider provider) {
@@ -119,6 +125,7 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
     }
   }
 
+  /// The key the filter sheet uses for an option title, such as `in_progress`.
   static String _snake(String s) => s.toLowerCase().replaceAll(' ', '_');
 
   void _showFilterBottomSheet() {
@@ -152,6 +159,12 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
       ],
     );
 
+    // A date grouping is stored as `create_date:<unit>`; the sheet shows it as
+    // the Date option with that unit selected.
+    final dateUnit = OdooReadGroup.dateUnitOf(
+      provider.selectedGroupBy,
+      'create_date',
+    );
     final groupByGroup = FilterGroup(
       title: 'Group By',
       options: [
@@ -163,7 +176,8 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
         FilterOption(
           title: 'Date',
           subtitle: 'Group by created date',
-          value: provider.selectedGroupBy == 'create_date',
+          value: dateUnit != null,
+          selectedValue: dateUnit,
         ),
       ],
     );
@@ -189,11 +203,16 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
         if (values['group_by_status'] == true) {
           groupBy = 'state';
         } else if (values['group_by_date'] == true) {
-          groupBy = 'create_date';
+          // Always with a unit: Odoo groups a bare `create_date` by month.
+          groupBy = OdooReadGroup.dateGroupBy(
+            'create_date',
+            values['group_by_date_value'] as String?,
+          );
         }
 
         provider.setGroupBy(groupBy);
         provider.fetchProductions(
+          updateDates: true,
           states: selectedStates,
           startDate: startDate,
           endDate: endDate,
@@ -231,8 +250,7 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
           ),
         ),
       ),
-      // On a short screen (a phone in landscape) the search bar and filter
-      // row scroll away with the list instead of staying pinned over it.
+      // On a short screen the header scrolls away with the list.
       body: CollapsibleHeaderLayout(
         header: Column(
           mainAxisSize: MainAxisSize.min,
@@ -279,8 +297,7 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
                           ),
                         ),
                       ),
-                      // A grouped list pages its groups, as Odoo's pager
-                      // does; each group carries its own count.
+                      // A grouped list shows its group count, not a page range.
                       if (provider.selectedGroupBy != null) ...[
                         if (provider.groupSummary.isNotEmpty)
                           PaginationControls(
@@ -346,20 +363,16 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
             }
 
             if (provider.items.isEmpty) {
-              final hasActiveFilters = _hasActiveFilter(provider);
+              if (_hasActiveFilter(provider)) return _buildNoResults();
               return ListView(
                 children: [
                   const SizedBox(height: 48),
                   EmptyState(
                     title: 'No manufacturing orders found',
-                    subtitle: hasActiveFilters
-                        ? 'Try adjusting your filters'
-                        : 'Manufacturing orders will appear here',
+                    subtitle: 'Manufacturing orders will appear here',
                     lottieAsset: 'assets/lotties/empty ghost.json',
-                    actionLabel: hasActiveFilters
-                        ? 'Clear All Filters'
-                        : 'Refresh',
-                    onAction: hasActiveFilters ? _clearAllFilters : _onRefresh,
+                    actionLabel: 'Refresh',
+                    onAction: _onRefresh,
                   ),
                 ],
               );
@@ -385,20 +398,10 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
                 _expandedGroups.putIfAbsent(groupKey, () => false);
               }
 
-              if (provider.groupSummary.isEmpty) {
-                return EmptyState(
-                  title: 'No groups found',
-                  subtitle: 'Try reloading the groups',
-                  lottieAsset: 'assets/lotties/empty ghost.json',
-                  actionLabel: 'Reload Groups',
-                  onAction: () async {
-                    await provider.fetchGroupSummary();
-                  },
-                );
-              }
+              if (provider.groupSummary.isEmpty) return _buildNoResults();
 
-              // On a short screen the "N groups / Expand All" row is the
-              // list's first item, so it scrolls away with the header.
+              // On a short screen the toolbar is the list's first item, so that
+              // it scrolls away with the header.
               final compact = isCompactHeight(context);
               final groupKeys = provider.groupSummary.keys.toList();
               final groupList = RefreshIndicator(
@@ -418,7 +421,6 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
                       provider,
                       groupKeys[compact ? index - 1 : index],
                       isDark,
-                      theme,
                     );
                   },
                 ),
@@ -451,10 +453,7 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
                 itemCount: provider.items.length,
                 itemBuilder: (context, index) {
                   final item = provider.items[index];
-                  return ManufacturingListTile(
-                    item: item,
-                    isDark: isDark,
-                  );
+                  return ManufacturingListTile(item: item, isDark: isDark);
                 },
               ),
             );
@@ -464,7 +463,7 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
     );
   }
 
-  /// The "N groups" count with the Expand All / Collapse All actions.
+  /// The group count with the Expand All and Collapse All actions.
   Widget _buildGroupsToolbar(
     ManufacturingProvider provider,
     bool isDark, {
@@ -499,7 +498,7 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
                     for (final key in provider.groupSummary.keys) {
                       if (provider.loadedGroups[key] == null ||
                           provider.loadedGroups[key]!.isEmpty) {
-                        await provider.loadGroupProductions(key);
+                        await _loadGroup(provider, key);
                       }
                     }
                   },
@@ -532,89 +531,69 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
     );
   }
 
-  /// One collapsible group: the §12 grouped section header shell with the
-  /// group's orders below it once expanded.
+  /// One collapsible group, with its orders below it once expanded.
   Widget _buildGroupTile(
     ManufacturingProvider provider,
     String groupKey,
     bool isDark,
-    ThemeData theme,
   ) {
     final count = provider.groupSummary[groupKey]!;
     final isExpanded = _expandedGroups[groupKey] ?? false;
     final loadedItems = provider.loadedGroups[groupKey] ?? [];
 
-    return Container(
-      decoration: BoxDecoration(
-        // grey[900] in dark so the grey[850] cards nested in the group stay
-        // visible.
-        color: isDark ? Colors.grey[900] : Colors.white,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : Colors.black.withValues(alpha: 0.06),
-        ),
-        boxShadow: AppShadows.card,
+    return GroupSectionCard(
+      title: groupKey,
+      subtitle: count == 1 ? '1 order' : '$count orders',
+      isExpanded: isExpanded,
+      isLoading: _loadingGroups.contains(groupKey),
+      onToggle: () async {
+        setState(() {
+          _expandedGroups[groupKey] = !isExpanded;
+        });
+        if (!isExpanded && loadedItems.isEmpty) {
+          await _loadGroup(provider, groupKey);
+        }
+      },
+      body: Column(
+        children: loadedItems
+            .map((item) => ManufacturingListTile(item: item, isDark: isDark))
+            .toList(),
       ),
-      margin: const EdgeInsets.only(bottom: 8),
-      child: Column(
+    );
+  }
+
+  /// Loads the first orders of [groupKey], showing the group's spinner
+  /// meanwhile.
+  Future<void> _loadGroup(
+    ManufacturingProvider provider,
+    String groupKey,
+  ) async {
+    if (!mounted) return;
+    setState(() => _loadingGroups.add(groupKey));
+    try {
+      await provider.loadGroupProductions(groupKey);
+    } finally {
+      if (mounted) setState(() => _loadingGroups.remove(groupKey));
+    }
+  }
+
+  /// Empty state for a search, filter or grouping without a match.
+  ///
+  /// Its one button clears them all.
+  Widget _buildNoResults() {
+    return RefreshIndicator(
+      onRefresh: _onRefresh,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
         children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            splashColor: Colors.transparent,
-            highlightColor: Colors.transparent,
-            onTap: () async {
-              setState(() {
-                _expandedGroups[groupKey] = !isExpanded;
-              });
-              if (!isExpanded && loadedItems.isEmpty) {
-                await provider.loadGroupProductions(groupKey);
-                if (mounted) setState(() {});
-              }
-            },
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      groupKey,
-                      style: TextStyle(
-                        color: isDark ? Colors.white : Colors.black,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 14,
-                      ),
-                    ),
-                  ),
-                  StatusColors.buildStatusBadge(
-                    '$count',
-                    theme.primaryColor,
-                    isDark: isDark,
-                  ),
-                  const SizedBox(width: 8),
-                  Icon(
-                    isExpanded ? Icons.expand_less : Icons.expand_more,
-                    color: isDark ? Colors.white70 : Colors.black87,
-                  ),
-                ],
-              ),
-            ),
+          const SizedBox(height: 48),
+          EmptyState(
+            title: 'No results found',
+            subtitle: 'Try adjusting your filters or group by',
+            lottieAsset: 'assets/lotties/empty ghost.json',
+            actionLabel: 'Clear All Filters',
+            onAction: _clearAllFilters,
           ),
-          if (isExpanded)
-            Padding(
-              padding: const EdgeInsets.only(left: 16, right: 16, bottom: 16),
-              child: Column(
-                children: loadedItems
-                    .map(
-                      (item) => ManufacturingListTile(
-                        item: item,
-                        isDark: isDark,
-                      ),
-                    )
-                    .toList(),
-              ),
-            ),
         ],
       ),
     );
@@ -626,11 +605,12 @@ class _ManufacturingListScreenState extends State<ManufacturingListScreen> {
   }
 
   String _groupByLabel(String? key) {
-    switch (key) {
+    switch (key?.split(':').first) {
       case 'state':
         return 'Status';
       case 'create_date':
-        return 'Date';
+        final unit = OdooReadGroup.dateUnitOf(key, 'create_date')!;
+        return 'Date (${unit[0].toUpperCase()}${unit.substring(1)})';
       default:
         return 'None';
     }

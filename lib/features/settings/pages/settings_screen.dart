@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:provider/provider.dart';
 import '../providers/settings_provider.dart';
-import '../../../core/theme/app_theme.dart';
+import '../../../core/exceptions/odoo_error_mapper.dart';
 import '../../../core/theme/theme_provider.dart';
 import '../../../core/services/biometric_service.dart';
 import '../../../shared/widgets/section_card.dart';
@@ -12,17 +12,7 @@ import '../../../shared/widgets/action_tile.dart';
 import '../../../shared/widgets/snackbars/custom_snackbar.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../dashboard/providers/dashboard_provider.dart';
-import '../../inventory/providers/inventory_product_provider.dart';
-import '../../transfer/providers/transfer_provider.dart';
-import '../../adjustment/providers/adjustment_provider.dart';
-import '../../move_history/providers/move_history_provider.dart';
-import '../../profile/providers/profile_provider.dart';
-
-/// A screen for managing application-wide settings and preferences.
-///
-/// Allows users to configure appearance (dark mode), security (biometrics),
-/// language & region settings, and provides access to help, support, and cache management.
+/// Settings screen: dark mode, app lock, language and region, help and about.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
@@ -30,10 +20,8 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
+/// Loads the settings and the state of the app lock.
 class _SettingsScreenState extends State<SettingsScreen> {
-  bool _isLoading = false;
-  int _cacheUpdateKey = 0;
-
   bool _isBiometricEnabled = false;
   bool _isBiometricAvailable = false;
   String _authStatusDescription = 'Checking authentication status...';
@@ -50,6 +38,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await settingsProvider.initialize();
   }
 
+  /// Reads whether the app lock is on and whether this device supports it.
   Future<void> _loadBiometricSettings() async {
     try {
       final isEnabled = await BiometricService.isBiometricEnabled();
@@ -67,9 +56,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _authStatusDescription = description;
         });
       }
-    } catch (e) {}
+    } catch (_) {
+      // The switch stays off and the status keeps its first text.
+    }
   }
 
+  /// Turns the app lock on or off. Turning it on asks for authentication first.
   Future<void> _toggleBiometric(bool enabled) async {
     try {
       if (enabled) {
@@ -107,131 +99,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           context,
           'Failed to ${enabled ? 'enable' : 'disable'} biometric authentication: $e',
         );
-      }
-    }
-  }
-
-  Future<void> _clearCache() async {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final settingsProvider = context.read<SettingsProvider>();
-    final bool hasDataToClear = (settingsProvider.cacheSize > 0);
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      barrierDismissible: true,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadius.lg),
-        ),
-        backgroundColor: isDark ? AppTheme.darkSurface : Colors.white,
-        title: Text(
-          hasDataToClear ? 'Clear Cache' : 'Nothing to Clear',
-          style: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
-            color: isDark ? Colors.white : Colors.black87,
-          ),
-        ),
-        content: Text(
-          hasDataToClear
-              ? 'This will clear ${settingsProvider.cacheSize.toStringAsFixed(1)} MB of temporary data and reset all cached data. This action cannot be undone. Are you sure you want to continue?'
-              : 'No cached data to clear right now.',
-          style: TextStyle(color: isDark ? Colors.grey[300] : Colors.grey[700]),
-        ),
-        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-        actions: [
-          if (hasDataToClear)
-            Row(
-              children: [
-                Expanded(
-                  child: SizedBox(
-                    height: 48,
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.of(ctx).pop(false),
-                      child: const Text('Cancel'),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: SizedBox(
-                    height: 48,
-                    child: ElevatedButton(
-                      onPressed: () => Navigator.of(ctx).pop(true),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: StatusColors.orange,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                      child: const Text(
-                        'Clear Cache',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            )
-          else
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: ElevatedButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text(
-                  'OK',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-
-    if (confirmed != true || !hasDataToClear) return;
-
-    setState(() => _isLoading = true);
-
-    try {
-      await settingsProvider.clearCache(
-        onClearProviderCaches: () async {
-          try {
-            final dashboardProvider = context.read<DashboardProvider>();
-            dashboardProvider.resetState();
-
-            final inventoryProvider = context.read<InventoryProductProvider>();
-            inventoryProvider.resetState();
-
-            final transferProvider = context.read<TransferProvider>();
-            transferProvider.resetState();
-
-            final adjustmentProvider = context.read<AdjustmentProvider>();
-            adjustmentProvider.resetState();
-
-            final moveHistoryProvider = context.read<MoveHistoryProvider>();
-            moveHistoryProvider.resetState();
-
-            final profileProvider = context.read<ProfileProvider>();
-            profileProvider.resetState();
-          } catch (e) {}
-        },
-      );
-
-      await Future.delayed(const Duration(milliseconds: 100));
-
-      if (mounted) {
-        setState(() => _cacheUpdateKey++);
-        CustomSnackbar.showSuccess(context, 'Cache cleared successfully');
-      }
-    } catch (e) {
-      if (mounted) {
-        CustomSnackbar.showError(context, 'Failed to clear cache: $e');
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isLoading = false);
       }
     }
   }
@@ -359,6 +226,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Opens [url] in its own app, or in the in-app browser when that fails.
+  ///
+  /// A mail address opens the contact page when no mail app can handle it.
   Future<void> _launchUrlSmart(String url, {String? title}) async {
     final uri = Uri.parse(url);
     try {
@@ -497,7 +367,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         value: themeProvider.isDarkMode,
                         onChanged: (value) async {
                           await themeProvider.toggleTheme();
-                          if (mounted) {
+                          if (context.mounted) {
                             CustomSnackbar.showSuccess(
                               context,
                               'Theme changed to ${value ? 'dark' : 'light'} mode',
@@ -522,7 +392,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         : HugeIcons.strokeRoundedLockPassword,
                     value: _isBiometricEnabled,
                     onChanged: (value) {
-                      if (_isBiometricAvailable) {
+                      // Turning it off must work without biometrics too.
+                      if (_isBiometricAvailable || !value) {
                         _toggleBiometric(value);
                       } else {
                         CustomSnackbar.showError(
@@ -546,14 +417,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       settingsProvider.fetchAvailableLanguages(
                         markManual: true,
                       ),
-                      settingsProvider.fetchAvailableCurrencies(
-                        markManual: true,
-                      ),
                       settingsProvider.fetchAvailableTimezones(
                         markManual: true,
                       ),
                     ]);
-                    if (mounted) {
+                    if (context.mounted) {
                       CustomSnackbar.showInfo(
                         context,
                         'Language & Region refreshed',
@@ -579,17 +447,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     onChanged: (value) async {
                       try {
                         await settingsProvider.updateLanguage(value!);
-                        if (mounted) {
+                        if (context.mounted) {
                           CustomSnackbar.showSuccess(
                             context,
                             'Language updated to ${settingsProvider.getLanguageDisplayName(value)}',
                           );
                         }
                       } catch (e) {
-                        if (mounted) {
+                        if (context.mounted) {
                           CustomSnackbar.showError(
                             context,
-                            'Failed to update language: $e',
+                            'Failed to update language: '
+                            '${OdooErrorMapper.toUserMessage(e)}',
                           );
                         }
                       }
@@ -597,35 +466,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     displayKey: 'name',
                     valueKey: 'code',
                     lastUpdated: settingsProvider.languagesUpdatedAt,
-                  ),
-                  OdooDropdownTile(
-                    title: 'Currency',
-                    subtitle: 'Default currency for transactions',
-                    icon: HugeIcons.strokeRoundedDollar01,
-                    selectedValue: settingsProvider.selectedCurrency,
-                    options: settingsProvider.availableCurrencies,
-                    isLoading: settingsProvider.isLoadingCurrencies,
-                    onChanged: (value) async {
-                      try {
-                        await settingsProvider.updateCurrency(value!);
-                        if (mounted) {
-                          CustomSnackbar.showSuccess(
-                            context,
-                            'Currency updated to ${settingsProvider.getCurrencyDisplayName(value)}',
-                          );
-                        }
-                      } catch (e) {
-                        if (mounted) {
-                          CustomSnackbar.showError(
-                            context,
-                            'Failed to update currency: $e',
-                          );
-                        }
-                      }
-                    },
-                    displayKey: 'full_name',
-                    valueKey: 'name',
-                    lastUpdated: settingsProvider.currenciesUpdatedAt,
                   ),
                   OdooDropdownTile(
                     title: 'Timezone',
@@ -637,17 +477,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     onChanged: (value) async {
                       try {
                         await settingsProvider.updateTimezone(value!);
-                        if (mounted) {
+                        if (context.mounted) {
                           CustomSnackbar.showSuccess(
                             context,
                             'Timezone updated to ${settingsProvider.getTimezoneDisplayName(value)}',
                           );
                         }
                       } catch (e) {
-                        if (mounted) {
+                        if (context.mounted) {
                           CustomSnackbar.showError(
                             context,
-                            'Failed to update timezone: $e',
+                            'Failed to update timezone: '
+                            '${OdooErrorMapper.toUserMessage(e)}',
                           );
                         }
                       }

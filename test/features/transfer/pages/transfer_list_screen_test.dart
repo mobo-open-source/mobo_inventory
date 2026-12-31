@@ -5,6 +5,7 @@ import 'package:mobo_inv_app/features/transfer/models/transfer_model.dart';
 import 'package:mobo_inv_app/features/transfer/pages/transfer_list_screen.dart';
 import 'package:mobo_inv_app/features/transfer/providers/transfer_provider.dart';
 import 'package:mobo_inv_app/features/transfer/widgets/transfer_list_tile.dart';
+import 'package:mobo_inv_app/shared/widgets/cards/group_section_card.dart';
 import 'package:mobo_inv_app/shared/widgets/search/mobo_search_filter_bar.dart';
 import 'package:mobo_inv_app/shared/widgets/toggles/view_mode_toggle.dart';
 import 'package:provider/provider.dart';
@@ -162,13 +163,17 @@ void main() {
       expect(tester.getRect(find.text('Draft')).bottom, lessThan(body.bottom));
 
       // One swipe hides the search bar and chips; the groups fill the body.
+      // A group card (title and count lines) is ~100px tall, so the 210px
+      // landscape body holds the first two whole groups.
+      expect(find.text('Waiting'), findsNothing);
       await tester.drag(find.text('Draft'), const Offset(0, -150));
       await tester.pumpAndSettle();
       final draft = tester.getRect(find.text('Draft'));
       expect(draft.top, greaterThanOrEqualTo(body.top));
       expect(draft.bottom, lessThan(body.bottom));
       expect(find.text('Waiting'), findsOneWidget);
-      expect(find.text('Ready'), findsOneWidget);
+      final waiting = tester.getRect(find.text('Waiting'));
+      expect(waiting.bottom, lessThan(body.bottom));
     });
 
     testWidgets('last group scrolls clear of the FAB', (tester) async {
@@ -180,14 +185,11 @@ void main() {
       await tester.pumpAndSettle();
 
       final fab = tester.getRect(find.byType(FloatingActionButton));
-      // The group card (its §12 shell carries the 8px bottom margin).
+      // The group card.
       final lastGroup = tester.getRect(
         find.ancestor(
           of: find.text('Done'),
-          matching: find.byWidgetPredicate(
-            (w) =>
-                w is Container && w.margin == const EdgeInsets.only(bottom: 8),
-          ),
+          matching: find.byType(GroupSectionCard),
         ),
       );
       expect(lastGroup.bottom, lessThanOrEqualTo(fab.top));
@@ -397,7 +399,10 @@ void main() {
     });
 
     testWidgets('a flat list has no groups to summarise', (tester) async {
-      final provider = await open(tester, _FakeTransferProvider(items: _transfers(3)));
+      final provider = await open(
+        tester,
+        _FakeTransferProvider(items: _transfers(3)),
+      );
 
       await tester.enterText(find.byType(TextField), 'WH');
       await tester.pump(const Duration(milliseconds: 600));
@@ -421,6 +426,10 @@ void main() {
     });
 
     testWidgets('a group the search dropped comes back closed', (tester) async {
+      // Tall enough for all four groups to be on screen while open.
+      tester.view.physicalSize = const Size(800, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       final provider = await open(tester, _grouped());
 
       await tester.tap(find.text('Expand All'));

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_theme.dart';
 
-/// A single bordered mini-field rendered in the field row of a [StatusInfoCard].
+/// One bordered label and value box in the field rows of a [StatusInfoCard].
 class StatusInfoField {
   final IconData? icon;
   final String label;
@@ -11,11 +11,10 @@ class StatusInfoField {
   const StatusInfoField({this.icon, required this.label, required this.value});
 }
 
-/// The header "status card" used at the top of detail screens.
+/// Header card at the top of a detail screen.
 ///
-/// Shows a title with an inline status pill, an optional subtitle, and an
-/// optional row of bordered mini-fields underneath. Fields are laid out two
-/// per row.
+/// Shows the title with a status badge beside it, an optional subtitle, and the
+/// [fields] underneath, two per row.
 class StatusInfoCard extends StatelessWidget {
   final String title;
   final String? subtitle;
@@ -55,7 +54,7 @@ class StatusInfoCard extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w600,
-                        color: isDark ? Colors.white : AppTheme.primaryColor,
+                        color: AppTheme.primaryColor,
                       ),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
@@ -87,7 +86,7 @@ class StatusInfoCard extends StatelessWidget {
     );
   }
 
-  /// Lays the fields out two per row, matching the paired look of the design.
+  /// Lays the fields out two per row; an odd last field keeps its half width.
   List<Widget> _buildFieldRows(bool isDark) {
     final rows = <Widget>[];
     for (var i = 0; i < fields.length; i += 2) {
@@ -110,6 +109,11 @@ class StatusInfoCard extends StatelessWidget {
     return rows;
   }
 
+  static const double _iconSize = 16;
+  static const double _iconGap = 8;
+
+  /// Draws one field, with the value lined up under the label text, not the
+  /// icon.
   Widget _buildField(StatusInfoField field, bool isDark) {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
@@ -120,39 +124,47 @@ class StatusInfoCard extends StatelessWidget {
           color: isDark ? Colors.grey[800]! : Colors.grey[200]!,
         ),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (field.icon != null)
-            Icon(
-              field.icon,
-              size: 18,
-              color: isDark ? Colors.grey[400] : Colors.grey[700],
-            ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
+          Row(
+            children: [
+              if (field.icon != null) ...[
+                Icon(
+                  field.icon,
+                  size: _iconSize,
+                  color: isDark ? Colors.grey[400] : Colors.grey[700],
+                ),
+                const SizedBox(width: _iconGap),
+              ],
+              Expanded(
+                child: Text(
                   field.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12,
                     color: isDark ? Colors.grey[400] : Colors.grey[600],
                   ),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  field.value,
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: isDark ? Colors.white : Colors.black87,
-                    fontWeight: FontWeight.w600,
-                  ),
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Padding(
+            padding: EdgeInsets.only(
+              left: field.icon != null ? _iconSize + _iconGap : 0,
+            ),
+            child: Text(
+              field.value,
+              style: TextStyle(
+                fontSize: 14,
+                color: isDark ? Colors.white : Colors.black87,
+                fontWeight: FontWeight.w600,
+              ),
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
             ),
           ),
         ],

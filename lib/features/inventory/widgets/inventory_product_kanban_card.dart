@@ -5,8 +5,8 @@ import 'package:shimmer/shimmer.dart';
 
 import '../../../core/theme/app_theme.dart';
 
-/// Grid geometry shared by the kanban grid, its grouped variant and its
-/// skeleton, so loading and loaded states line up.
+/// Grid geometry shared by the kanban grid and its placeholder, so loading and
+/// loaded cards line up.
 class InventoryKanbanLayout {
   InventoryKanbanLayout._();
 
@@ -15,22 +15,23 @@ class InventoryKanbanLayout {
   static const double spacing = 12;
   static const double imageHeight = 96;
 
-  /// Columns that fit [width]: 2 on a portrait phone, 3–4 on a landscape
-  /// phone or portrait tablet, up to 6 on a landscape tablet.
+  /// How many columns fit [width]: at least 2, at most 6.
   static int columnsFor(double width) {
     final fit = ((width + spacing) / (minCardWidth + spacing)).floor();
     return fit.clamp(2, 6);
   }
 
-  /// Card height: the fixed image band plus the text block at the current
-  /// text scale, so large accessibility fonts grow the card rather than
-  /// overflow it.
+  /// The card height: the image plus the text at the current text scale.
+  ///
+  /// Large accessibility fonts therefore grow the card instead of overflowing
+  /// it.
   static double cardExtent(BuildContext context) {
     final scaler = MediaQuery.textScalerOf(context);
     // name (2 lines @15) + reference (12) + quantity labels/values + price
     return imageHeight + 24 + scaler.scale(124);
   }
 
+  /// The grid for a content width of [width].
   static SliverGridDelegate delegate(BuildContext context, double width) =>
       SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: columnsFor(width),
@@ -40,9 +41,8 @@ class InventoryKanbanLayout {
       );
 }
 
-/// The row actions a product exposes on the list tile and the kanban card:
-/// a menu of "Locate" and "Edit", or just an Edit button when "Edit" is the
-/// only action left.
+/// The actions of a product card: a menu of Locate and Edit, or a lone Edit
+/// button.
 class InventoryProductActionsMenu extends StatelessWidget {
   final bool isDark;
   final bool canLocate;
@@ -64,9 +64,7 @@ class InventoryProductActionsMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Nothing to offer: no menu trigger at all rather than an empty menu.
     if (!hasActions) return const SizedBox.shrink();
-    // "Edit" alone: a button of its own, not a menu with a single entry.
     if (!_showLocate) {
       return SizedBox(
         width: 32,
@@ -79,7 +77,7 @@ class InventoryProductActionsMenu extends StatelessWidget {
           icon: Icon(
             HugeIcons.strokeRoundedPencilEdit02,
             size: 20,
-            color: isDark ? Colors.white : Colors.black,
+            color: isDark ? Colors.grey[400] : Colors.grey[600],
           ),
         ),
       );
@@ -123,9 +121,7 @@ class InventoryProductActionsMenu extends StatelessWidget {
   }
 }
 
-/// A product in the inventory kanban grid — §11's border-only card: image
-/// band, name in the brand colour, internal reference, on-hand / free
-/// quantities and the sales price.
+/// A product in the kanban view: image, name, reference, quantities and price.
 class InventoryProductKanbanCard extends StatelessWidget {
   final String name;
   final String? defaultCode;
@@ -139,9 +135,10 @@ class InventoryProductKanbanCard extends StatelessWidget {
   final VoidCallback? onEdit;
   final VoidCallback? onLocate;
 
-  /// The image beside the details rather than above them, sized by its
-  /// content: Odoo's product card in a kanban column. The grid card needs
-  /// the fixed height [InventoryKanbanLayout.cardExtent] instead.
+  /// Puts the image beside the details and sizes the card by its content, for a
+  /// kanban column.
+  ///
+  /// The grid card needs the fixed [InventoryKanbanLayout.cardExtent] instead.
   final bool compact;
 
   const InventoryProductKanbanCard({
@@ -160,9 +157,11 @@ class InventoryProductKanbanCard extends StatelessWidget {
     this.compact = false,
   });
 
+  /// Whole quantities without decimals, fractional ones with two.
   static String _qty(double v) =>
       v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
 
+  /// The internal reference, or null when the product has none.
   String? get _reference {
     final code = defaultCode?.trim();
     if (code == null ||
@@ -224,7 +223,7 @@ class InventoryProductKanbanCard extends StatelessWidget {
                                   fontSize: 15,
                                   height: 1.25,
                                   fontWeight: FontWeight.w600,
-                                  color: isDark ? Colors.white : primary,
+                                  color: primary,
                                 ),
                               ),
                             ),
@@ -338,7 +337,7 @@ class InventoryProductKanbanCard extends StatelessWidget {
                               fontSize: 15,
                               height: 1.25,
                               fontWeight: FontWeight.w600,
-                              color: isDark ? Colors.white : primary,
+                              color: primary,
                             ),
                           ),
                         ),
@@ -449,8 +448,7 @@ class InventoryProductKanbanCard extends StatelessWidget {
   }
 }
 
-/// §15 skeleton for the kanban grid: same shape, radius and border as
-/// [InventoryProductKanbanCard], laid out with [InventoryKanbanLayout].
+/// Placeholder for the kanban grid, shaped like [InventoryProductKanbanCard].
 class InventoryProductKanbanShimmer extends StatelessWidget {
   final int itemCount;
   final EdgeInsets padding;
@@ -464,8 +462,8 @@ class InventoryProductKanbanShimmer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final base = isDark ? Colors.grey[800]! : Colors.grey[200]!;
-    final highlight = isDark ? Colors.grey[700]! : Colors.grey[50]!;
+    final base = AppTheme.shimmerBase(isDark);
+    final highlight = AppTheme.shimmerHighlight(isDark);
 
     Widget bar(double width, double height, double radius) => Container(
       width: width,

@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import '../../../core/odoo/odoo_datetime.dart';
+import '../../../core/utils/decimal_input.dart';
 import '../../../core/theme/app_theme.dart';
 import '../models/manufacturing_transfer_model.dart';
 
+/// List tile for one manufacturing order.
 class ManufacturingListTile extends StatelessWidget {
   final ManufacturingTransfer item;
   final bool isDark;
@@ -61,7 +64,7 @@ class ManufacturingListTile extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w600,
-                      color: isDark ? Colors.white : theme.primaryColor,
+                      color: theme.primaryColor,
                       letterSpacing: -0.1,
                     ),
                     overflow: TextOverflow.ellipsis,
@@ -89,7 +92,7 @@ class ManufacturingListTile extends StatelessWidget {
                 if (item.productQty != null)
                   Expanded(
                     child: Text(
-                      'Qty: ${item.productQty!.toStringAsFixed(0)} ${item.uomName ?? ''}',
+                      'Qty: ${formatDecimalInput(item.productQty!, maxDecimals: 3)} ${item.uomName ?? ''}',
                       style: TextStyle(
                         fontSize: 13,
                         color: isDark ? Colors.grey[400] : Colors.grey[600],
@@ -100,7 +103,7 @@ class ManufacturingListTile extends StatelessWidget {
                 if ((item.scheduledDate ?? '').isNotEmpty)
                   Expanded(
                     child: Text(
-                      'Planned: ${item.scheduledDate}',
+                      'Planned: ${displayOdooDateTime(item.scheduledDate) ?? item.scheduledDate}',
                       style: TextStyle(
                         fontSize: 13,
                         color: isDark ? Colors.grey[400] : Colors.grey[600],

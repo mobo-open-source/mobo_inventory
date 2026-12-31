@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:provider/provider.dart';
+import '../../../core/exceptions/odoo_error_mapper.dart';
 import '../../../core/routing/app_routes.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/providers/logout_view_model.dart';
@@ -16,10 +17,8 @@ import 'package:mobo_inv_app/features/profile/widgets/switch_account_widget.dart
 import '../../../shared/widgets/action_tile.dart';
 import '../../../shared/widgets/connection_status_widget.dart';
 
-/// A screen that provides a high-level overview of the user's profile and app configuration.
-///
-/// This screen serves as a central hub for accessing settings, switching accounts,
-/// managing profile photos, and initiating logout.
+/// The Configuration screen: the user's profile card with links to the profile
+/// details, the settings, the account switcher and logout.
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
 
@@ -27,6 +26,7 @@ class ProfileScreen extends StatefulWidget {
   State<ProfileScreen> createState() => _ProfileScreenState();
 }
 
+/// Loads the profile and handles picking a photo.
 class _ProfileScreenState extends State<ProfileScreen> {
   final ImagePicker _picker = ImagePicker();
 
@@ -38,6 +38,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     });
   }
 
+  /// Lets the user pick a photo and saves it as their profile image.
   Future<void> _pickImageFromSource(ImageSource source) async {
     try {
       final picked = await _picker.pickImage(
@@ -66,7 +67,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
         CustomSnackbar.show(
           context: context,
           title: 'Error',
-          message: 'Failed to update image: $e',
+          message:
+              'Failed to update image: ${OdooErrorMapper.toUserMessage(e)}',
           type: SnackbarType.error,
         );
       }
@@ -231,6 +233,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 20),
+      // Keeps the rows' ripples inside the rounded corners.
+      clipBehavior: Clip.antiAlias,
       decoration: AppTheme.cardDecoration(isDark),
       child: Column(
         children: [
@@ -262,6 +266,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   title: 'Logout',
                   subtitle: 'Sign out from this device',
                   icon: HugeIcons.strokeRoundedLogout01,
+                  destructive: true,
                   trailing: const SizedBox.shrink(),
                   onTap: () => ctx.read<LogoutViewModel>().confirmLogout(ctx),
                 ),
@@ -274,8 +279,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Widget _buildLoadingShimmer(bool isDark) {
-    final shimmerBase = isDark ? Colors.grey[800]! : Colors.grey[300]!;
-    final shimmerHighlight = isDark ? Colors.grey[700]! : Colors.grey[100]!;
+    final shimmerBase = AppTheme.shimmerBase(isDark);
+    final shimmerHighlight = AppTheme.shimmerHighlight(isDark);
     final placeholderColor = isDark ? Colors.grey[900]! : Colors.white;
     final cardColor = isDark ? Colors.grey[900] : Colors.white;
 
@@ -356,8 +361,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
                   color: isDark
-                      ? Colors.white.withOpacity(0.08)
-                      : Colors.black.withOpacity(0.06),
+                      ? Colors.white.withValues(alpha: 0.08)
+                      : Colors.black.withValues(alpha: 0.06),
                 ),
               ),
               child: Column(

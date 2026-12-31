@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 
-// Legacy top-level aliases kept for existing imports. The palette itself lives
-// in [AppTheme] (`lib/core/theme/app_theme.dart`).
+// Top-level aliases for existing imports. The palette itself lives in
+// [AppTheme]; use that directly where possible.
 
 const Color primaryColor = AppTheme.primaryColor;
 

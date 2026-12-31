@@ -4,22 +4,15 @@ import 'package:hugeicons/hugeicons.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../shared/widgets/cards/status_info_card.dart';
+import '../../../shared/widgets/section_heading_divider.dart';
 import '../models/move_history_item.dart';
 
-/// A screen providing granular details for a specific stock movement (move line).
-///
-/// Displays precise quantity changes, lot/serial information, and status
-/// with clear indicators for positive/negative stock impacts.
+/// Details of one move line: status, quantity, date, locations, product and
+/// lot.
 class MoveHistoryDetailScreen extends StatelessWidget {
   final MoveHistoryItem item;
 
   const MoveHistoryDetailScreen({super.key, required this.item});
-
-  Color _qtyColor(double q) => q > 0
-      ? StatusColors.green
-      : q < 0
-      ? StatusColors.red
-      : StatusColors.grey;
 
   String _statusLabel(String? state) {
     switch (state) {
@@ -137,7 +130,7 @@ class MoveHistoryDetailScreen extends StatelessWidget {
               statusColor: _statusColor(item.status),
               fields: [
                 StatusInfoField(
-                  icon: Icons.scale,
+                  icon: HugeIcons.strokeRoundedPackage,
                   label: 'Quantity',
                   value:
                       '${item.quantity >= 0 ? '+' : ''}${item.quantity.toStringAsFixed(2)}',
@@ -164,7 +157,7 @@ class MoveHistoryDetailScreen extends StatelessWidget {
                     color: isDark ? Colors.white : Colors.black87,
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SectionHeadingDivider(gapBelow: 16, bleed: 20),
                 _row(context, label: 'From', value: item.fromLocation ?? '-'),
                 const SizedBox(height: 12),
                 _row(context, label: 'To', value: item.toLocation ?? '-'),

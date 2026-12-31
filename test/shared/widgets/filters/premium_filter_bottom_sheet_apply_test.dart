@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobo_inv_app/shared/widgets/filters/date_range_filter_fields.dart';
 import 'package:mobo_inv_app/shared/widgets/filters/premium_filter_bottom_sheet.dart';
 
 import '../layout/landscape_test_helpers.dart';
@@ -9,6 +10,8 @@ import '../layout/landscape_test_helpers.dart';
 Widget _launcher(
   void Function(Map<String, dynamic>) onApply, {
   String? preselected,
+  DateTime? startDate,
+  DateTime? endDate,
 }) {
   return MaterialApp(
     home: Builder(
@@ -24,6 +27,21 @@ Widget _launcher(
                   options: [
                     for (final s in const ['Draft', 'Ready', 'Done'])
                       FilterOption(title: s, value: s == preselected),
+                  ],
+                ),
+                FilterGroup(
+                  title: 'Date Range',
+                  options: [
+                    FilterOption(
+                      title: 'Start Date',
+                      value: startDate != null,
+                      selectedValue: startDate,
+                    ),
+                    FilterOption(
+                      title: 'End Date',
+                      value: endDate != null,
+                      selectedValue: endDate,
+                    ),
                   ],
                 ),
               ],
@@ -119,13 +137,15 @@ void main() {
     await _open(tester);
 
     await tester.tap(
-      find.descendant(
-        of: find.ancestor(
-          of: find.text('Status (1)'),
-          matching: find.byType(Container),
-        ),
-        matching: find.byIcon(Icons.close),
-      ).first,
+      find
+          .descendant(
+            of: find.ancestor(
+              of: find.text('Status (1)'),
+              matching: find.byType(Container),
+            ),
+            matching: find.byIcon(Icons.close),
+          )
+          .first,
     );
     await tester.pump();
     expect(find.text('Status (1)'), findsNothing);
@@ -172,6 +192,54 @@ void main() {
 
     expect(applied, isNotNull);
     expect(applied!.values.every((v) => v == false), isTrue);
+    expect(find.byType(PremiumFilterBottomSheet), findsNothing);
+  });
+
+  testWidgets('Apply refuses a start date after the end date', (tester) async {
+    setPortraitPhone(tester);
+    var calls = 0;
+    await tester.pumpWidget(
+      _launcher(
+        (_) => calls++,
+        startDate: DateTime(2026, 10, 20),
+        endDate: DateTime(2026, 10, 1),
+      ),
+    );
+    await _open(tester);
+
+    // Explained inline before Apply is even tapped.
+    expect(find.text(DateRangeFilterFields.rangeError), findsOneWidget);
+
+    await tester.tap(find.text('Apply'));
+    await tester.pump();
+
+    expect(calls, 0);
+    expect(find.byType(PremiumFilterBottomSheet), findsOneWidget);
+    // And again in the error toast.
+    expect(find.text(DateRangeFilterFields.rangeError), findsNWidgets(2));
+
+    // Let the toast time out.
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a valid date range is applied', (tester) async {
+    setPortraitPhone(tester);
+    Map<String, dynamic>? applied;
+    await tester.pumpWidget(
+      _launcher(
+        (v) => applied = v,
+        startDate: DateTime(2026, 10, 1),
+        endDate: DateTime(2026, 10, 20),
+      ),
+    );
+    await _open(tester);
+
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+
+    expect(applied?['date_range_start_date_value'], DateTime(2026, 10, 1));
+    expect(applied?['date_range_end_date_value'], DateTime(2026, 10, 20));
     expect(find.byType(PremiumFilterBottomSheet), findsNothing);
   });
 

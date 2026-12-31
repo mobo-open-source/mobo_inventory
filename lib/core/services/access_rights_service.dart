@@ -22,6 +22,7 @@ class AccessCheck {
 
   static const Set<String> operations = {'read', 'create', 'write', 'unlink'};
 
+  /// Key of the answer in the caches.
   String get cacheKey => '$model|$operation';
 
   @override
@@ -37,7 +38,7 @@ class AccessCheck {
   String toString() => 'AccessCheck($cacheKey)';
 }
 
-/// The account, and company within it, that access answers belong to.
+/// The account, and the company within it, that access answers belong to.
 @immutable
 class AccessAccount {
   const AccessAccount({
@@ -64,22 +65,24 @@ class AccessAccount {
   /// Odoo major version, when the session recorded one.
   final int? serverMajor;
 
-  /// Answers are cached under this key, so another company re-checks.
+  /// Key the answers are cached under. It includes the company, so switching
+  /// company checks again.
   String get key => '$serverUrl|$database|$userId|$companyId';
 
-  /// The signed-in user regardless of company, in the same shape
-  /// `OdooSessionManager` uses for its committed-account key.
+  /// The signed-in user regardless of company, in the same shape as the account
+  /// key of [OdooSessionManager].
   String get identity => '$serverUrl|$database|$userId';
 
+  /// The server and database, which decide the API form to use.
   String get serverKey => '$serverUrl|$database';
 }
 
-/// What a bottom-nav tab needs before it is shown.
+/// What a bottom navigation tab needs before it is shown.
 ///
-/// [group] mirrors the `groups` of the Odoo menu that opens the same screen,
-/// so a tab appears for exactly the users who see that menu in Odoo.
-/// [reads] are the models the screen's own queries read; every one must be
-/// readable, so a tab is never shown only to fail with an access error.
+/// [group] mirrors the `groups` of the Odoo menu that opens the same screen, so
+/// a tab appears for exactly the users who see that menu in Odoo. [reads] are
+/// the models the screen's own queries read. Each must be readable, so a tab is
+/// never shown only to fail with an access error.
 @immutable
 class TabRequirement {
   const TabRequirement({this.group, this.reads = const []});
@@ -90,38 +93,42 @@ class TabRequirement {
 
 /// Asks Odoo access questions over RPC.
 ///
-/// Implementations throw on any failure — network, server error, unexpected
-/// answer. [AccessRightsService] catches and fails open.
+/// Implementations throw on any failure: network, server error or unexpected
+/// answer. [AccessRightsService] catches it and fails open.
 abstract class AccessRightsProbe {
+  /// Whether the user of [account] may do what [check] asks.
   Future<bool> hasAccess(AccessAccount account, AccessCheck check);
 
+  /// Whether the user of [account] belongs to the group [groupXmlId].
   Future<bool> hasGroup(AccessAccount account, String groupXmlId);
 }
 
+/// Sends one `call_kw` payload to Odoo and returns its answer.
 typedef AccessCallKw = Future<dynamic> Function(Map<String, dynamic> payload);
 
 /// [AccessRightsProbe] for Odoo 17 through 20.
 ///
-/// * Model access: `has_access(operation)` on an empty recordset, which is
-///   public from 18 on. Odoo 17 has no `has_access`, so it falls back to
-///   `check_access_rights(operation, raise_exception=False)` — deprecated in
-///   18 and gone in 20, where it raises `AttributeError`.
+/// * Model access: `has_access(operation)` on an empty recordset, public from
+///   18 on. Odoo 17 has no `has_access`, so there it is
+///   `check_access_rights(operation, raise_exception=False)`, which is
+///   deprecated in 18 and raises `AttributeError` in 20.
 /// * Group membership: `res.users.has_group`, a record method from 18 on
 ///   (`args: [[uid], xmlid]`) but `@api.model` on 17 (`args: [xmlid]`). The
-///   wrong shape raises `TypeError` on either side, so that triggers the
-///   other one.
+///   wrong shape raises `TypeError` on either side.
 ///
-/// The server version picks which form goes first; a server whose version
-/// is unknown is probed once and remembered.
+/// The server version picks which form is sent first. An error typical of the
+/// wrong form triggers the other one, and the form that worked is remembered.
 class OdooAccessRightsProbe implements AccessRightsProbe {
   OdooAccessRightsProbe({AccessCallKw? callKw})
     : _callKw = callKw ?? OdooSessionManager.safeCallKwWithoutCompany;
 
   final AccessCallKw _callKw;
 
-  /// Per server: true once it answered only to the Odoo 17 forms.
+  /// Which form each server answered to after the first one failed: true for
+  /// the Odoo 17 form.
   final Map<String, bool> _legacyApi = {};
 
+  /// Whether the Odoo 17 form should be sent first.
   bool _prefersLegacy(AccessAccount account) =>
       _legacyApi[account.serverKey] ??
       (account.serverMajor != null && account.serverMajor! < 18);
@@ -163,6 +170,8 @@ class OdooAccessRightsProbe implements AccessRightsProbe {
     return _answer(account, modern, legacy, isSignatureError);
   }
 
+  /// Sends the preferred form, then the other one when [tryOtherForm] accepts
+  /// the error.
   Future<bool> _answer(
     AccessAccount account,
     Map<String, dynamic> modern,
@@ -196,8 +205,8 @@ class OdooAccessRightsProbe implements AccessRightsProbe {
     throw FormatException('Unexpected access answer: $result');
   }
 
-  /// The method is not callable on this server version — it does not exist
-  /// (`AttributeError ... does not exist`) or is private there.
+  /// Whether the method cannot be called on this server version: it does not
+  /// exist (`AttributeError ... does not exist`) or is private there.
   @visibleForTesting
   static bool isMissingMethodError(Object error) {
     final text = error.toString();
@@ -206,7 +215,8 @@ class OdooAccessRightsProbe implements AccessRightsProbe {
         text.contains('cannot be called remotely');
   }
 
-  /// The method exists but was called with the other version's arguments.
+  /// Whether the method exists but was called with the other version's
+  /// arguments.
   @visibleForTesting
   static bool isSignatureError(Object error) {
     final text = error.toString();
@@ -214,23 +224,22 @@ class OdooAccessRightsProbe implements AccessRightsProbe {
   }
 }
 
-/// Which of the shell's tabs, and later which actions, the signed-in user's
-/// Odoo access rights allow.
+/// Which tabs and actions the signed-in user's Odoo access rights allow.
 ///
 /// Answers come from the server (see [OdooAccessRightsProbe]) and are cached
-/// per account and company (`server|db|uid|company`), in memory and on disk,
-/// so a relaunch or a switch back to an account shows its tabs at once while
-/// they are re-checked. They are recomputed when the account or company
-/// changes (followed through [SessionService]), when [ensureLoaded] finds
-/// nothing loaded yet, and on [refresh].
+/// per account and company, in memory and on disk, so a relaunch or a switch
+/// back to an account shows its tabs at once while they are checked again. They
+/// are recomputed when the account or company changes (followed through
+/// [SessionService]), when [ensureLoaded] finds nothing loaded yet, and on
+/// [refresh].
 ///
-/// **Fails open.** A question the server could not answer — offline,
-/// timed out, unexpected error — is never taken as "no": it keeps the last
-/// definite answer for this account, or allows when there is none. Tabs are
-/// hidden only on a definite "no" from the server.
+/// **Fails open.** A question the server could not answer (offline, timed out,
+/// unexpected error) is never taken as "no": it keeps the last definite answer
+/// for this account, or allows when there is none. Tabs are hidden only on a
+/// definite "no" from the server.
 ///
-/// Use [can] / [inGroup] (synchronous, fail open, fetched lazily) to hide
-/// actions; listen to this notifier to rebuild when answers arrive.
+/// Use [can] and [inGroup] (synchronous, fail open, fetched lazily) to hide
+/// actions, and listen to this notifier to rebuild when answers arrive.
 class AccessRightsService extends ChangeNotifier {
   AccessRightsService._internal({
     required AccessRightsProbe probe,
@@ -279,10 +288,11 @@ class AccessRightsService extends ChangeNotifier {
     return session == null ? null : AccessAccount.fromSession(session);
   }
 
-  /// The account the session manager is actually talking to. It differs
-  /// from [SessionService]'s while a candidate account is being tried
-  /// (see `OdooSessionManager.beginProvisionalSession`), and answers given
-  /// then belong to that candidate, not to the committed account.
+  /// The account requests are actually sent as.
+  ///
+  /// It differs from the one in [SessionService] while a candidate account is
+  /// being tried (see [OdooSessionManager.beginProvisionalSession]). Answers
+  /// given then belong to that candidate, not to the committed account.
   static Future<String?> _liveIdentityFromSessionManager() async {
     final session = await OdooSessionManager.getCurrentSession();
     return session == null
@@ -290,12 +300,10 @@ class AccessRightsService extends ChangeNotifier {
         : '${session.serverUrl}|${session.database}|${session.userId}';
   }
 
-  // ---------------------------------------------------------------------------
-  // Tabs
-  // ---------------------------------------------------------------------------
-
-  // Branch indices of MainShell's StatefulShellRoute.indexedStack, in the
-  // order app_router.dart declares them.
+  /// Index of the Dashboard branch.
+  ///
+  /// The branch constants must follow the order in which `AppRouter` declares
+  /// the branches of the shell.
   static const int dashboardBranch = 0;
   static const int inventoryBranch = 1;
   static const int transferBranch = 2;
@@ -308,16 +316,16 @@ class AccessRightsService extends ChangeNotifier {
 
   /// What each tab needs. Dashboard has no entry: it is always shown.
   ///
-  /// Groups follow Odoo's own menus (identical in 17–20): the Inventory app
-  /// root is for `stock.group_stock_user` (implied by the manager group),
-  /// while Operations > Replenishment and Reporting > Moves History are
+  /// Groups follow Odoo's own menus (identical in 17 to 20): the Inventory app
+  /// is for `stock.group_stock_user`, which the manager group implies, while
+  /// Operations > Replenishment and Reporting > Moves History are for
   /// `stock.group_stock_manager` only.
   ///
-  /// Reads are the models each screen's list query touches. `stock.move` is
-  /// listed for Inventory because `qty_available` & co. are computed from
-  /// stock moves without sudo, and for History because its status, search
-  /// and inventory filters traverse `move_id`: a user who cannot read
-  /// `stock.move` gets an AccessError on both screens.
+  /// Reads are the models each screen's list query touches. Inventory needs
+  /// `stock.move` because `qty_available` and the like are computed from stock
+  /// moves without sudo. History needs it because its status, search and
+  /// inventory filters go through `move_id`. Without it both screens end in an
+  /// AccessError.
   static const Map<int, TabRequirement> tabRequirements = {
     inventoryBranch: TabRequirement(
       group: stockUserGroup,
@@ -337,8 +345,8 @@ class AccessRightsService extends ChangeNotifier {
     ),
   };
 
-  /// The branches to show, in branch order, given access answers. Dashboard
-  /// is always first.
+  /// The branches to show for the given answers, in branch order. Dashboard is
+  /// always first.
   static List<int> visibleBranchesFor({
     required bool Function(AccessCheck check) can,
     required bool Function(String groupXmlId) inGroup,
@@ -349,6 +357,7 @@ class AccessRightsService extends ChangeNotifier {
     ];
   }
 
+  /// Whether the answers meet the [tabRequirements] of [branch].
   static bool _branchAllowed(
     int branch,
     bool Function(AccessCheck check) can,
@@ -359,17 +368,16 @@ class AccessRightsService extends ChangeNotifier {
     if (requirement == null) return true;
     final group = requirement.group;
     if (group != null && !inGroup(group)) return false;
-    return requirement.reads.every(
-      (model) => can(AccessCheck(model, 'read')),
-    );
+    return requirement.reads.every((model) => can(AccessCheck(model, 'read')));
   }
 
-  /// [current] when it is visible, otherwise the first visible branch.
+  /// Returns [current] when it is visible, else the first visible branch.
   static int resolveBranch(int current, List<int> visible) {
     if (visible.contains(current)) return current;
     return visible.isEmpty ? dashboardBranch : visible.first;
   }
 
+  /// Every model read the tabs need, each once.
   static final List<AccessCheck> _tabChecks = [
     for (final model in {
       for (final requirement in tabRequirements.values) ...requirement.reads,
@@ -377,6 +385,7 @@ class AccessRightsService extends ChangeNotifier {
       AccessCheck(model, 'read'),
   ];
 
+  /// Every group the tabs need, each once.
   static final List<String> _tabGroups = [
     for (final group in {
       for (final requirement in tabRequirements.values)
@@ -393,15 +402,11 @@ class AccessRightsService extends ChangeNotifier {
 
   bool isBranchVisible(int branch) => visibleBranches.contains(branch);
 
-  // ---------------------------------------------------------------------------
-  // Actions
-  // ---------------------------------------------------------------------------
-
-  /// Whether the user may perform [operation] on [model]. Synchronous and
-  /// fail open: true until the server has definitely said no.
+  /// Whether the user may perform [operation] on [model]. Synchronous and fail
+  /// open: true until the server has definitely said no.
   ///
-  /// A pair not asked before is fetched in the background and listeners are
-  /// notified when it arrives; [prefetch] starts that earlier.
+  /// A pair not asked before is fetched in the background, and listeners are
+  /// notified when it arrives. [prefetch] starts that earlier.
   bool can(String model, String operation) {
     final check = AccessCheck(model, operation);
     final answer = _answers[check.cacheKey];
@@ -409,8 +414,9 @@ class AccessRightsService extends ChangeNotifier {
     return answer ?? true;
   }
 
-  /// Whether the user belongs to [groupXmlId] (e.g. `stock.group_stock_manager`),
-  /// implied groups included. Same fail-open, lazy behaviour as [can].
+  /// Whether the user belongs to [groupXmlId], such as
+  /// `stock.group_stock_manager`, implied groups included. Fails open and
+  /// fetches lazily, like [can].
   bool inGroup(String groupXmlId) {
     final key = _groupKey(groupXmlId);
     final answer = _answers[key];
@@ -418,16 +424,17 @@ class AccessRightsService extends ChangeNotifier {
     return answer ?? true;
   }
 
-  /// Like [can], but waits for the server when the pair is not cached yet.
+  /// Like [can], but waits for the server when the answer is not cached yet.
   Future<bool> check(String model, String operation) =>
       _awaitAnswer(AccessCheck(model, operation).cacheKey);
 
-  /// Like [inGroup], but waits for the server when not cached yet.
+  /// Like [inGroup], but waits for the server when the answer is not cached
+  /// yet.
   Future<bool> checkGroup(String groupXmlId) =>
       _awaitAnswer(_groupKey(groupXmlId));
 
-  /// Starts fetching [checks] (and [groups]) not cached yet, e.g. from a
-  /// screen's `initState`, so [can] has answers by the time it is built.
+  /// Starts fetching the [checks] and [groups] not cached yet, for example from
+  /// a screen's `initState`, so [can] has answers by the time it is built.
   void prefetch(
     Iterable<AccessCheck> checks, {
     Iterable<String> groups = const [],
@@ -444,10 +451,8 @@ class AccessRightsService extends ChangeNotifier {
   /// Whether the user may apply an inventory adjustment
   /// (`stock.quant.action_apply_inventory`).
   ///
-  /// Odoo 16/17 refuse it outright for non-managers (`_apply_inventory`
-  /// raises "Only a stock manager can validate an inventory adjustment.");
-  /// 18+ dropped that check, leaving the quant write and the stock move it
-  /// creates.
+  /// Odoo 16 and 17 refuse it for anyone but a stock manager. From 18 on only
+  /// the quant write and the stock move it creates are checked.
   bool get canApplyInventoryAdjustment {
     final acl = can('stock.quant', 'write') && can('stock.move', 'create');
     final major = _account?.serverMajor;
@@ -456,10 +461,6 @@ class AccessRightsService extends ChangeNotifier {
     }
     return acl;
   }
-
-  // ---------------------------------------------------------------------------
-  // State
-  // ---------------------------------------------------------------------------
 
   final AccessRightsProbe _probe;
   final AccessAccount? Function() _readAccount;
@@ -474,21 +475,32 @@ class AccessRightsService extends ChangeNotifier {
   AccessAccount? _account;
 
   /// Definite answers for [_account], keyed by [AccessCheck.cacheKey] or
-  /// [_groupKey]. A missing key means "not known" — allowed.
+  /// [_groupKey]. A missing key means "not known", which allows.
   Map<String, bool> _answers = {};
 
-  /// Definite answers per account key, most recently used last (map
-  /// literals keep insertion order).
+  /// Definite answers per account key, most recently used last. Relies on map
+  /// literals keeping insertion order.
   final Map<String, Map<String, bool>> _cache = {};
 
+  /// Single-answer requests in flight, by answer key.
   final Map<String, Future<bool?>> _lazyFutures = {};
+
+  /// Keys whose request failed. They are not asked again before the next
+  /// [refresh], so a screen rebuilding while offline does not send a request
+  /// per frame.
   final Set<String> _lazyFailed = {};
 
-  /// Bumped on every account change; work started for an older generation
-  /// is dropped when it finishes.
+  /// Bumped on every account change. Work started for an older generation is
+  /// dropped when it finishes.
   int _generation = 0;
+
+  /// The [refresh] in flight, if any.
   Future<void>? _refreshing;
+
+  /// Account key the server has answered for in this run of the app.
   String? _loadedKey;
+
+  /// Whether the last [refresh] left a question unanswered.
   bool _lastRunIncomplete = false;
   bool _persistedRestored = false;
   bool _disposed = false;
@@ -496,8 +508,8 @@ class AccessRightsService extends ChangeNotifier {
   /// The account (and company) the answers are for.
   AccessAccount? get account => _account;
 
-  /// True once the server has answered for the current account in this run
-  /// of the app (not just from the on-disk cache).
+  /// Whether the server has answered for the current account in this run of the
+  /// app, not only the cache on disk.
   bool get isLoaded => _account != null && _loadedKey == _account!.key;
 
   static String _groupKey(String groupXmlId) => 'group:$groupXmlId';
@@ -507,6 +519,8 @@ class AccessRightsService extends ChangeNotifier {
     scheduleMicrotask(_syncAccount);
   }
 
+  /// Loads the cached answers of the current account, if it changed, and starts
+  /// a [refresh].
   void _syncAccount() {
     if (_disposed) return;
     final next = _readAccount();
@@ -527,8 +541,8 @@ class AccessRightsService extends ChangeNotifier {
     if (next != null) unawaited(refresh());
   }
 
-  /// Makes sure answers for the current account are loaded or loading.
-  /// Call on app start (e.g. when the shell first appears).
+  /// Makes sure answers for the current account are loaded or loading. Call it
+  /// when the shell first appears.
   Future<void> ensureLoaded() {
     _syncAccount();
     if (_account == null) return Future.value();
@@ -536,9 +550,9 @@ class AccessRightsService extends ChangeNotifier {
     return refresh();
   }
 
-  /// Re-asks the server everything known for the current account: the tab
-  /// requirements and every action asked about so far. Concurrent calls
-  /// share one run.
+  /// Asks the server again everything known for the current account: the tab
+  /// requirements and every action asked about so far. Concurrent calls share
+  /// one run.
   Future<void> refresh() {
     final account = _account;
     if (account == null || _disposed) return Future.value();
@@ -553,6 +567,8 @@ class AccessRightsService extends ChangeNotifier {
     return future;
   }
 
+  /// Does the work of [refresh] for [account], dropping it when the account
+  /// changes meanwhile.
   Future<void> _run(int generation, AccessAccount account) async {
     bool current() => !_disposed && generation == _generation;
 
@@ -586,7 +602,7 @@ class AccessRightsService extends ChangeNotifier {
     final keys = asks.keys.toList();
     final results = await Future.wait(keys.map((key) => _guarded(asks[key]!)));
     if (!current()) return;
-    // Answers given while another account was being tried are that
+    // Answers given while a candidate account was being tried are that
     // account's, not this one's.
     if (!await _isLive(account) || !current()) {
       _lastRunIncomplete = true;
@@ -610,6 +626,8 @@ class AccessRightsService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Builds the request that answers [key], or null for a key that is not
+  /// valid.
   Future<bool> Function()? _askFor(AccessAccount account, String key) {
     if (key.startsWith('group:')) {
       final group = key.substring('group:'.length);
@@ -634,6 +652,8 @@ class AccessRightsService extends ChangeNotifier {
     }
   }
 
+  /// Whether requests are currently sent as [account]. True when that cannot be
+  /// told.
   Future<bool> _isLive(AccessAccount account) async {
     final liveIdentity = _liveIdentity;
     if (liveIdentity == null) return true;
@@ -645,21 +665,25 @@ class AccessRightsService extends ChangeNotifier {
     }
   }
 
+  /// Fetches the answer for [key] in the background, unless it is already on
+  /// its way or has failed since the last [refresh].
   void _fetchLazily(String key) {
     if (_disposed) return;
     if (_lazyFutures.containsKey(key) || _lazyFailed.contains(key)) return;
     unawaited(_fetchOne(key));
   }
 
+  /// The cached answer for [key], else the server's. True when it cannot
+  /// answer.
   Future<bool> _awaitAnswer(String key) async {
     final known = _answers[key];
     if (known != null) return known;
     return await _fetchOne(key) ?? true;
   }
 
-  /// Fetches one answer for the current account; null when it could not be
-  /// answered (or the account changed meanwhile). Concurrent callers share
-  /// one request.
+  /// Fetches one answer for the current account. Null when it could not be
+  /// answered or the account changed meanwhile. Concurrent callers share one
+  /// request.
   Future<bool?> _fetchOne(String key) {
     final account = _account;
     if (account == null || _disposed) return Future.value(null);
@@ -673,6 +697,7 @@ class AccessRightsService extends ChangeNotifier {
     return future;
   }
 
+  /// Does the work of [_fetchOne] and stores the answer.
   Future<bool?> _fetchFor(
     String key,
     AccessAccount account,
@@ -685,8 +710,6 @@ class AccessRightsService extends ChangeNotifier {
     if (current()) _lazyFutures.remove(key);
     if (!current() || !await _isLive(account) || !current()) return null;
     if (answer == null) {
-      // Not retried until the next refresh, so a screen rebuilding while
-      // offline does not fire a request per frame.
       _lazyFailed.add(key);
       return null;
     }
@@ -697,10 +720,8 @@ class AccessRightsService extends ChangeNotifier {
     return answer;
   }
 
-  // ---------------------------------------------------------------------------
-  // Cache
-  // ---------------------------------------------------------------------------
-
+  /// Caches the current answers under [account] and drops the least recently
+  /// used accounts above [_maxCachedAccounts].
   void _remember(AccessAccount account) {
     _cache.remove(account.key);
     _cache[account.key] = Map<String, bool>.of(_answers);
@@ -710,6 +731,8 @@ class AccessRightsService extends ChangeNotifier {
     unawaited(_savePersisted());
   }
 
+  /// Loads the cache from disk, once. Answers already in memory are fresher and
+  /// are kept.
   Future<void> _restorePersisted() async {
     if (!_persist || _persistedRestored) return;
     _persistedRestored = true;
@@ -727,7 +750,6 @@ class AccessRightsService extends ChangeNotifier {
             if (entry.value is bool) entry.key.toString(): entry.value as bool,
         };
       });
-      // Answers fetched while the disk read was pending are fresher.
       for (final entry in restored.entries) {
         _cache.putIfAbsent(entry.key, () => entry.value);
       }
@@ -736,6 +758,7 @@ class AccessRightsService extends ChangeNotifier {
     }
   }
 
+  /// Writes the cache to disk. A failure only costs the next launch its cache.
   Future<void> _savePersisted() async {
     if (!_persist) return;
     try {

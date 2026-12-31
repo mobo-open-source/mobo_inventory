@@ -6,6 +6,7 @@ import 'package:loading_animation_widget/loading_animation_widget.dart';
 
 import 'package:provider/provider.dart';
 import '../providers/login_provider.dart';
+import '../services/odoo_server_database.dart';
 import 'login_layout.dart';
 import '../../../core/models/appsession.dart';
 import '../../../core/services/session_service.dart';
@@ -21,13 +22,17 @@ import '../../../core/utils/module_missing_dialog.dart';
 import '../../../shared/widgets/dialogs/access_denied_dialog.dart';
 import 'totp_page.dart';
 
-/// Screen for entering user credentials (Email/Password) for authentication.
+/// Screen for the email and password, for a sign-in or for adding an account.
 class CredentialsScreen extends StatefulWidget {
   final String url;
   final String database;
   final bool isAddingAccount;
   final String? prefilledUsername;
   final LoginProvider? provider;
+
+  /// Whether the server hides its database list and picks its own database.
+  /// [database] is then empty and the name is learnt while signing in.
+  final bool serverPicksDatabase;
 
   const CredentialsScreen({
     super.key,
@@ -36,12 +41,14 @@ class CredentialsScreen extends StatefulWidget {
     this.isAddingAccount = false,
     this.prefilledUsername,
     this.provider,
+    this.serverPicksDatabase = false,
   });
 
   @override
   State<CredentialsScreen> createState() => _CredentialsScreenState();
 }
 
+/// Submits the credentials and reports why an account was refused.
 class _CredentialsScreenState extends State<CredentialsScreen> {
   late LoginProvider _provider;
 
@@ -62,6 +69,7 @@ class _CredentialsScreenState extends State<CredentialsScreen> {
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _provider.urlController.text = widget.url;
+      _provider.serverPicksDatabase = widget.serverPicksDatabase;
       _provider.setDatabase(widget.database);
 
       if (widget.prefilledUsername != null &&
@@ -79,13 +87,11 @@ class _CredentialsScreenState extends State<CredentialsScreen> {
     });
   }
 
-  /// Abandons the whole Add Account flow and returns to the configuration
-  /// screen it was launched from.
+  /// Leaves the Add Account flow and returns to the screen it was opened from.
   ///
-  /// That flow is Profile → server setup → this screen, so both of those are
-  /// popped: neither a server without the module nor an account this app
-  /// refuses can be completed from here. Guarded with canPop() so a
-  /// shallower-than-expected stack stops instead of popping past the root.
+  /// Server setup and this screen are both popped, since a refused account
+  /// cannot be completed from here. `canPop()` keeps a shallower stack from
+  /// being popped past its root.
   void _returnToConfiguration() {
     if (!mounted) return;
     final router = GoRouter.of(context);
@@ -94,6 +100,8 @@ class _CredentialsScreenState extends State<CredentialsScreen> {
     }
   }
 
+  /// Validates the form, then adds the account or signs in, and shows the
+  /// outcome.
   Future<void> _handleSubmit(LoginProvider provider) async {
     FocusScope.of(context).unfocus();
     setState(() {
@@ -224,6 +232,9 @@ class _CredentialsScreenState extends State<CredentialsScreen> {
             ok = true;
           }
         }
+      } finally {
+        // The lock stays away for a few more seconds, while the app opens.
+        biometricContext.endAccountOperation('login');
       }
 
       if (!mounted) return;
@@ -234,6 +245,7 @@ class _CredentialsScreenState extends State<CredentialsScreen> {
         });
 
         await Future.delayed(const Duration(milliseconds: 100));
+        if (!mounted) return;
 
         TextInput.finishAutofillContext(shouldSave: true);
         context.goNamed(AppRoutes.app);
@@ -260,48 +272,82 @@ class _CredentialsScreenState extends State<CredentialsScreen> {
     super.dispose();
   }
 
+  /// Signs in the typed account next to the current one and makes it active.
+  ///
+  /// Returns false with [LoginProvider.errorMessage] or a refusal flag set.
+  /// Two-factor errors are rethrown, so the caller can open [TotpPage]. The
+  /// current account is restored whenever the new one is not completed.
   Future<bool> _addNewAccount(LoginProvider provider) async {
+    // Keeps the app lock away until the account is added or refused.
+    final biometricContext = BiometricContextService()
+      ..startAccountOperation('add_account');
     try {
       provider.setLoading(true);
       provider.moduleMissing = false;
       provider.accessDenied = false;
       provider.databaseExpired = false;
-      final biometricContext = BiometricContextService();
-      biometricContext.startAccountOperation('add_account');
 
       final sessionService = SessionService.instance;
       final current = sessionService.currentSession;
       String serverUrl = widget.url.isNotEmpty
           ? widget.url
           : (current?.serverUrl ?? '');
-      String database = widget.database.isNotEmpty
+      // Learnt while signing in when the server picks its own database.
+      String database = widget.serverPicksDatabase
+          ? ''
+          : widget.database.isNotEmpty
           ? widget.database
           : (current?.database ?? '');
 
       serverUrl = _ensureScheme(serverUrl);
 
-      if (serverUrl.isEmpty || database.isEmpty) {
+      if (serverUrl.isEmpty ||
+          (database.isEmpty && !widget.serverPicksDatabase)) {
         provider.errorMessage =
             'Server URL or Database is missing. Please go back and try again.';
-        biometricContext.endAccountOperation('add_account');
         provider.setLoading(false);
         return false;
       }
 
-      // Nothing this account touches is written to the device until it has
-      // passed every check below — an account this app refuses must not be
-      // left saved anywhere, and the probes themselves would otherwise
-      // persist it on their way through the session manager.
+      // A server that hides its database list names the database it picks only
+      // to a signed-in user, so the login form's session is the sign-in.
+      String? formSessionId;
+      if (widget.serverPicksDatabase) {
+        final signedIn = await provider.signInOnServerDatabase(
+          serverUrl: serverUrl,
+          login: provider.emailController.text.trim(),
+          password: provider.passwordController.text,
+        );
+        database = signedIn.database;
+        formSessionId = signedIn.sessionId;
+      }
+
+      // Nothing is written to the device until every check below passes. The
+      // checks run through the session manager, which would otherwise save the
+      // account.
       OdooSessionManager.beginProvisionalSession();
 
       final AppSessionData? newSession;
       try {
-        newSession = await OdooSessionManager.authenticate(
-          serverUrl: serverUrl,
-          database: database,
-          username: provider.emailController.text.trim(),
-          password: provider.passwordController.text,
-        );
+        if (formSessionId == null) {
+          newSession = await OdooSessionManager.authenticate(
+            serverUrl: serverUrl,
+            database: database,
+            username: provider.emailController.text.trim(),
+            password: provider.passwordController.text,
+          );
+        } else {
+          final adopted = await OdooSessionManager.loginAndSaveSession(
+            serverUrl: serverUrl,
+            database: database,
+            userLogin: provider.emailController.text.trim(),
+            password: provider.passwordController.text,
+            sessionId: formSessionId,
+          );
+          newSession = adopted
+              ? await OdooSessionManager.getCurrentSession()
+              : null;
+        }
       } catch (_) {
         await OdooSessionManager.discardProvisionalSession(current);
         rethrow;
@@ -311,32 +357,26 @@ class _CredentialsScreenState extends State<CredentialsScreen> {
         await OdooSessionManager.discardProvisionalSession(current);
         provider.errorMessage =
             'Authentication failed. Please check your credentials.';
-        biometricContext.endAccountOperation('add_account');
         provider.setLoading(false);
         return false;
       }
 
-      // An expired database is refused before anything else: none of it is
-      // usable, whatever modules or access rights it has.
+      // Checked first: nothing on an expired database is usable.
       if (await DatabaseExpiry.isCurrentSessionExpired()) {
         await OdooSessionManager.discardProvisionalSession(current);
         provider.databaseExpired = true;
-        biometricContext.endAccountOperation('add_account');
         provider.setLoading(false);
         return false;
       }
 
-      // Module is checked first: a server missing Inventory is always
-      // reported as that, rather than blamed on the user's own access
-      // rights. Portal access is only checked once the module is confirmed
-      // present.
+      // Module before portal: a missing module must not be blamed on the user's
+      // access rights.
       final accessService = InventoryAccessService();
       final inventoryInstalled = await accessService
           .isInventoryModuleInstalled();
       if (!inventoryInstalled) {
         await OdooSessionManager.discardProvisionalSession(current);
         provider.moduleMissing = true;
-        biometricContext.endAccountOperation('add_account');
         provider.setLoading(false);
         return false;
       }
@@ -346,27 +386,29 @@ class _CredentialsScreenState extends State<CredentialsScreen> {
         await OdooSessionManager.discardProvisionalSession(current);
         provider.accessDenied = true;
         provider.errorMessage = InventoryAccessService.portalUserMessage;
-        biometricContext.endAccountOperation('add_account');
         provider.setLoading(false);
         return false;
       }
 
-      // Cleared every check — this account may now be written to the device.
+      // Going back while the checks ran cancels the sign-in.
+      if (!mounted) {
+        await OdooSessionManager.discardProvisionalSession(current);
+        return false;
+      }
+
       await OdooSessionManager.commitProvisionalSession();
 
-      // Pin the new account's own company scope before it is stored or made
-      // current. `authenticate` leaves the company fields empty, so without
-      // this the account's RPCs would be scoped by whatever company context
-      // the previously active account left behind — a company it may not
-      // even belong to.
+      // Pin the account's own company: `authenticate` leaves the company fields
+      // empty, and requests would then use the previous account's companies.
       await OdooSessionManager.getClientEnsured();
       await OdooSessionManager.getAllowedCompaniesList();
 
-      final fixedSession = newSession.copyWith(
-        selectedCompanyId: newSession.companyId,
-        allowedCompanyIds: newSession.allowedCompanyIds,
+      // Read again: the server may have replaced the session id meanwhile.
+      final active = await OdooSessionManager.getCurrentSession() ?? newSession;
+      final fixedSession = active.copyWith(
+        selectedCompanyId: active.companyId,
+        allowedCompanyIds: active.allowedCompanyIds,
       );
-      await fixedSession.saveToPrefs();
       await OdooSessionManager.updateSession(fixedSession);
       sessionService.updateSession(fixedSession);
 
@@ -376,8 +418,8 @@ class _CredentialsScreenState extends State<CredentialsScreen> {
         markAsCurrent: true,
       );
 
-      // The previous account's data is cleared by AccountChangeListener as
-      // soon as this account becomes current.
+      // AccountChangeListener clears the previous account's data as soon as
+      // this one becomes current.
 
       try {
         final prefs = await SharedPreferences.getInstance();
@@ -400,17 +442,20 @@ class _CredentialsScreenState extends State<CredentialsScreen> {
         context.goNamed(AppRoutes.app);
       }
 
-      biometricContext.endAccountOperation('add_account');
       provider.setLoading(false);
       return true;
     } catch (e) {
-      // Covers any way out that isn't a completed add — including the 2FA
-      // hand-off rethrown below, where the OTP screen starts the account
-      // over. A no-op once the account was committed above.
+      // Covers every way out that is not a completed add, the two-factor
+      // hand-off included. A no-op once the account is committed.
       await OdooSessionManager.discardProvisionalSession(
         SessionService.instance.currentSession,
       );
       provider.setLoading(false);
+      // Refused while learning the database, before anything was changed.
+      if (e is ServerDatabaseSignInException) {
+        provider.errorMessage = e.message;
+        return false;
+      }
       final msg = e.toString().toLowerCase();
       if (msg.contains('two-factor') ||
           msg.contains('two factor') ||
@@ -422,12 +467,13 @@ class _CredentialsScreenState extends State<CredentialsScreen> {
       }
       provider.errorMessage =
           'Failed to add account: ${OdooErrorMapper.toUserMessage(e)}';
-      final biometricContext = BiometricContextService();
-      biometricContext.endAccountOperation('add_account');
       return false;
+    } finally {
+      biometricContext.endAccountOperation('add_account');
     }
   }
 
+  /// Returns [url] with `https://` in front when it has no scheme.
   String _ensureScheme(String url) {
     final trimmed = url.trim();
     if (trimmed.isEmpty) return trimmed;

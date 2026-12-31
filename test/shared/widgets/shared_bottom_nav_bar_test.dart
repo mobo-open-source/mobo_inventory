@@ -101,10 +101,13 @@ void main() {
     ).called(1);
   });
 
-  test('positionOf maps a branch to its nav slot, hidden ones to Dashboard', () {
-    expect(SharedBottomNavBar.positionOf(4, const [0, 1, 4]), 2);
-    expect(SharedBottomNavBar.positionOf(3, const [0, 1, 2]), 0);
-  });
+  test(
+    'positionOf maps a branch to its nav slot, hidden ones to Dashboard',
+    () {
+      expect(SharedBottomNavBar.positionOf(4, const [0, 1, 4]), 2);
+      expect(SharedBottomNavBar.positionOf(3, const [0, 1, 2]), 0);
+    },
+  );
 
   testWidgets('uses the shorter bar on a compact-height screen', (
     tester,

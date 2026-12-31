@@ -2,14 +2,20 @@ import 'package:flutter/material.dart';
 import 'package:shimmer/shimmer.dart';
 import '../../../core/theme/app_theme.dart';
 
+/// Which placeholder row a [ListShimmer] list draws.
+///
+/// [product] and [simple] have their own layout; every other value draws the
+/// [standard] row.
 enum ShimmerType { standard, simple, product, search, settings, profile, form }
 
-/// A utility class for building complex shimmer loading effects for lists and grids.
+/// Builds shimmering placeholder rows to show while a list loads.
 class ListShimmer {
+  /// A card with an image, three lines of text and a badge and value on the
+  /// right.
   static Widget buildListItemShimmer(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final base = isDark ? Colors.grey[800]! : Colors.grey[300]!;
-    final highlight = isDark ? Colors.grey[700]! : Colors.grey[100]!;
+    final base = AppTheme.shimmerBase(isDark);
+    final highlight = AppTheme.shimmerHighlight(isDark);
 
     return Shimmer.fromColors(
       baseColor: base,
@@ -93,10 +99,11 @@ class ListShimmer {
     );
   }
 
+  /// A card with two lines of text and no image.
   static Widget buildSimpleListItemShimmer(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final base = isDark ? Colors.grey[800]! : Colors.grey[300]!;
-    final highlight = isDark ? Colors.grey[700]! : Colors.grey[100]!;
+    final base = AppTheme.shimmerBase(isDark);
+    final highlight = AppTheme.shimmerHighlight(isDark);
 
     return Shimmer.fromColors(
       baseColor: base,
@@ -137,10 +144,11 @@ class ListShimmer {
     );
   }
 
+  /// A card with an image, three lines of text and two values on the right.
   static Widget buildProductListItemShimmer(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final base = isDark ? Colors.grey[800]! : Colors.grey[300]!;
-    final highlight = isDark ? Colors.grey[700]! : Colors.grey[100]!;
+    final base = AppTheme.shimmerBase(isDark);
+    final highlight = AppTheme.shimmerHighlight(isDark);
 
     return Shimmer.fromColors(
       baseColor: base,
@@ -222,6 +230,10 @@ class ListShimmer {
     );
   }
 
+  /// A list of [itemCount] placeholder rows.
+  ///
+  /// It takes the height of its rows and does not scroll itself, so it can sit
+  /// inside another scroll view.
   static Widget buildListShimmer(
     BuildContext context, {
     int itemCount = 8,
@@ -245,6 +257,11 @@ class ListShimmer {
     );
   }
 
+  /// Placeholders for a grouped list: [groupCount] headers with [itemsPerGroup]
+  /// rows under each.
+  ///
+  /// It does not scroll, so place it in a scroll view when it can be taller
+  /// than the screen.
   static Widget buildGroupedListShimmer(
     BuildContext context, {
     int groupCount = 3,
@@ -252,8 +269,8 @@ class ListShimmer {
     ShimmerType type = ShimmerType.standard,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final base = isDark ? Colors.grey[800]! : Colors.grey[300]!;
-    final highlight = isDark ? Colors.grey[700]! : Colors.grey[100]!;
+    final base = AppTheme.shimmerBase(isDark);
+    final highlight = AppTheme.shimmerHighlight(isDark);
 
     return Column(
       children: List.generate(groupCount, (groupIndex) {

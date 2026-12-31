@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
 
-/// A standard container widget used to group related information or interactive elements into a card.
+/// Card with a title row above a column of widgets.
+///
+/// [headerTrailing] sits at the right end of the title row. The [children] run
+/// from edge to edge, so each brings its own padding. [icon] is not drawn.
 class SectionCard extends StatelessWidget {
   final String title;
   final IconData icon;
@@ -45,7 +48,6 @@ class SectionCard extends StatelessWidget {
               ],
             ),
           ),
-
           ...children,
         ],
       ),

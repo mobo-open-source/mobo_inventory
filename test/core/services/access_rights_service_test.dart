@@ -163,12 +163,7 @@ void main() {
 
     test('a model the tab reads that is not readable hides it', () {
       expect(visible({'stock.picking|read': false}), [0, 1, 3, 4]);
-      expect(visible({'stock.warehouse.orderpoint|read': false}), [
-        0,
-        1,
-        2,
-        4,
-      ]);
+      expect(visible({'stock.warehouse.orderpoint|read': false}), [0, 1, 2, 4]);
     });
 
     test('stock.move is required by both Inventory and History', () {
@@ -249,10 +244,7 @@ void main() {
       await h.service.ensureLoaded();
       expect(h.service.visibleBranches, allBranches);
       expect(h.service.can('stock.picking', 'create'), isTrue);
-      expect(
-        h.service.inGroup(AccessRightsService.stockManagerGroup),
-        isTrue,
-      );
+      expect(h.service.inGroup(AccessRightsService.stockManagerGroup), isTrue);
     });
 
     test('fails open when the server does not answer in time', () async {
@@ -327,26 +319,29 @@ void main() {
       expect(probe.calls.last, startsWith(otherCompany.key));
     });
 
-    test('switching back to an account shows its cached tabs at once', () async {
-      final probe = FakeProbe(
-        perUser({
-          accountA.userId: inventoryUser,
-          accountB.userId: inventoryAdministrator,
-        }),
-      );
-      final h = Harness(probe);
-      addTearDown(h.dispose);
-      await h.service.ensureLoaded();
-      h.switchTo(accountB);
-      await settle();
+    test(
+      'switching back to an account shows its cached tabs at once',
+      () async {
+        final probe = FakeProbe(
+          perUser({
+            accountA.userId: inventoryUser,
+            accountB.userId: inventoryAdministrator,
+          }),
+        );
+        final h = Harness(probe);
+        addTearDown(h.dispose);
+        await h.service.ensureLoaded();
+        h.switchTo(accountB);
+        await settle();
 
-      probe.gates[accountA.userId] = Completer<void>();
-      h.switchTo(accountA);
-      await settle();
-      expect(h.service.isLoaded, isFalse); // still re-checking...
-      expect(h.service.visibleBranches, [0, 1, 2]); // ...but already right
-      probe.gates[accountA.userId]!.complete();
-    });
+        probe.gates[accountA.userId] = Completer<void>();
+        h.switchTo(accountA);
+        await settle();
+        expect(h.service.isLoaded, isFalse); // still re-checking...
+        expect(h.service.visibleBranches, [0, 1, 2]); // ...but already right
+        probe.gates[accountA.userId]!.complete();
+      },
+    );
 
     test('signing out clears the answers', () async {
       final h = Harness(FakeProbe(fixed(noInventoryRights)));
@@ -390,10 +385,7 @@ void main() {
       // ...and from then on it is re-validated with the tabs.
       probe.calls.clear();
       await h.service.refresh();
-      expect(
-        probe.calls,
-        contains('${accountA.key}#product.template|create'),
-      );
+      expect(probe.calls, contains('${accountA.key}#product.template|create'));
     });
 
     test('check() waits for the server and fails open', () async {
@@ -402,8 +394,10 @@ void main() {
       addTearDown(h.dispose);
       await h.service.ensureLoaded();
 
-      expect(await h.service.check('stock.warehouse.orderpoint', 'write'),
-          isFalse);
+      expect(
+        await h.service.check('stock.warehouse.orderpoint', 'write'),
+        isFalse,
+      );
       probe.answer = failing;
       expect(await h.service.check('stock.picking', 'unlink'), isTrue);
     });

@@ -45,7 +45,9 @@ void main() {
   group('empty sections fill the width, like the sections with data', () {
     testWidgets('Products Needing Replenishment', (tester) async {
       _screen(tester);
-      await tester.pumpWidget(_section(const ReplenishmentNeedsList(items: [])));
+      await tester.pumpWidget(
+        _section(const ReplenishmentNeedsList(items: [])),
+      );
 
       expect(find.text('Nothing to replenish'), findsOneWidget);
       expect(find.text('All products are above minimum stock'), findsOneWidget);
@@ -140,7 +142,10 @@ void main() {
       );
 
       final tile = find
-          .ancestor(of: find.text('Pick stock'), matching: find.byType(Container))
+          .ancestor(
+            of: find.text('Pick stock'),
+            matching: find.byType(Container),
+          )
           .first;
       expect(tester.getSize(tile).width, sectionWidth);
     });

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../shared/widgets/toggles/mobo_toggle.dart';
 
+/// Settings row with an on/off switch.
 class SwitchTile extends StatelessWidget {
   final String title;
   final String subtitle;
@@ -37,10 +38,7 @@ class SwitchTile extends StatelessWidget {
           color: isDark ? Colors.grey[400] : Colors.grey[600],
         ),
       ),
-      trailing: MoboToggle(
-        value: value,
-        onChanged: onChanged,
-      ),
+      trailing: MoboToggle(value: value, onChanged: onChanged),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
     );
   }

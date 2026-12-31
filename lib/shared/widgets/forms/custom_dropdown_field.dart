@@ -1,19 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:hugeicons/hugeicons.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../design/mobo_tokens.dart';
 import '../mobo/mobo_field_shell.dart';
 import '../mobo/mobo_overlay_panel.dart';
 
-/// The create/edit form dropdown, drawn by the Mobo design system.
+/// Form dropdown for values of any type, with an optional search.
 ///
-/// Keeps the `List<DropdownMenuItem<T>>` API the forms already pass, so no
-/// call site changes: each item's own `child` is rendered in the panel and in
-/// the closed field, wrapped in the system's text style.
+/// The options open in a panel under the field. An item's `child` is drawn in
+/// the panel and, unless the field is searchable, in the closed field as well.
+/// A null [onChanged] disables the field.
 ///
-/// [isDark] and [showBorder] are accepted but ignored — the shell resolves
-/// light and dark from `Theme.of(context).brightness`, and its border belongs
-/// to the system rather than to a call site.
+/// [isDark], [showBorder] and [searchHintText] have no effect. The brightness
+/// comes from the theme, the field always draws its own border, and the field
+/// itself is the search box, showing [hintText].
 class CustomGenericDropdownField<T> extends StatefulWidget {
   final T? value;
   final String labelText;
@@ -24,34 +25,32 @@ class CustomGenericDropdownField<T> extends StatefulWidget {
   final List<DropdownMenuItem<T>> items;
   final bool showBorder;
 
-  /// Search box at the top of the panel.
+  /// Whether typing in the field searches the options.
   ///
-  /// Left null it turns itself on once the list passes
-  /// [searchThreshold] — a search box over four options is clutter, and
-  /// scrolling a list of forty to find one is worse. Pass true or false to
-  /// decide at the call site.
+  /// When null, it is on for lists of [searchThreshold] items or more, as long
+  /// as every item has text to match.
   final bool? searchable;
 
-  /// What to match a typed query against.
+  /// The text of an option, used for matching a query.
   ///
-  /// Only needed where an item's `child` is not a [Text]; otherwise the text
-  /// is read straight off it.
+  /// Needed only where an item's `child` is not a [Text]; otherwise the text is
+  /// read from it.
   final String Function(T value)? labelOf;
 
   final String searchHintText;
 
   /// Marks the label with a red asterisk.
   ///
-  /// Explicit rather than inferred from [validator]: these forms give optional
-  /// fields validators too — an email format check, or a `(v) => null`
-  /// placeholder — so a validator says nothing about whether a value is needed.
+  /// It is not inferred from [validator], because optional fields can have a
+  /// validator too.
   final bool isRequired;
 
   /// Shows a clear button in place of the chevron once a value is chosen.
-  /// False for a field the record cannot be saved without.
+  ///
+  /// Set it to false for a field the record cannot be saved without.
   final bool allowClear;
 
-  /// Item count at or above which [searchable] defaults to on.
+  /// Item count from which [searchable] defaults to on.
   static const int searchThreshold = 8;
 
   const CustomGenericDropdownField({
@@ -76,6 +75,7 @@ class CustomGenericDropdownField<T> extends StatefulWidget {
       _CustomGenericDropdownFieldState<T>();
 }
 
+/// Runs the options panel and the search text of the field.
 class _CustomGenericDropdownFieldState<T>
     extends State<CustomGenericDropdownField<T>>
     with MoboOverlayPanelMixin<CustomGenericDropdownField<T>> {
@@ -89,12 +89,11 @@ class _CustomGenericDropdownFieldState<T>
 
   /// The label of the option the user last picked here.
   ///
-  /// The field's text cannot be derived from [widget.items] alone: options
-  /// often arrive from a provider and are replaced wholesale, so the chosen
-  /// value can be absent from the list by the time the field redraws.
+  /// Options often come from a provider and are replaced as a whole, so the
+  /// chosen value can be missing from the list by the time the field redraws.
   String? _pickedLabel;
 
-  /// What the closed field should show.
+  /// What a searchable field shows while it is closed.
   String get _selectedLabel {
     if (widget.value == null) return '';
     final selected = _selectedItem;
@@ -104,6 +103,7 @@ class _CustomGenericDropdownFieldState<T>
 
   bool get _enabled => widget.onChanged != null;
 
+  /// The item of the current value, or null when it is not in the list.
   DropdownMenuItem<T>? get _selectedItem {
     for (final item in widget.items) {
       if (item.value == widget.value) return item;
@@ -111,8 +111,7 @@ class _CustomGenericDropdownFieldState<T>
     return null;
   }
 
-  /// Null where the item carries no readable text, which is the signal that a
-  /// query cannot judge it either way.
+  /// The searchable text of [item], or null when it has none.
   String? _labelOf(DropdownMenuItem<T> item) {
     final value = item.value;
     if (widget.labelOf != null && value != null) return widget.labelOf!(value);
@@ -123,11 +122,14 @@ class _CustomGenericDropdownFieldState<T>
 
   bool get _searchable =>
       widget.searchable ??
-      // Auto only when every item can actually be matched, so turning it on
-      // never produces a box that silently fails to filter half the list.
+      // Only when every item has text, so the search never fails to filter part
+      // of the list.
       (widget.items.length >= CustomGenericDropdownField.searchThreshold &&
           widget.items.every((item) => _labelOf(item) != null));
 
+  /// The items matching the query, with the current value first.
+  ///
+  /// An item without text is always kept, so no option becomes unreachable.
   List<DropdownMenuItem<T>> get _visibleItems {
     final query = _query.toLowerCase();
 
@@ -135,15 +137,10 @@ class _CustomGenericDropdownFieldState<T>
         ? [...widget.items]
         : widget.items.where((item) {
             final label = _labelOf(item);
-            // An item with no readable text is kept rather than hidden: better
-            // a stray row than an option the user can no longer reach.
             if (label == null) return true;
             return label.toLowerCase().contains(query);
           }).toList();
 
-    // The current value goes to the top, so it is visible the moment the panel
-    // opens instead of somewhere down a list the user has to scroll to reach —
-    // and so clearing or re-confirming it never takes a search.
     final selectedIndex = matches.indexWhere((i) => i.value == widget.value);
     if (selectedIndex > 0) {
       final selected = matches.removeAt(selectedIndex);
@@ -156,11 +153,9 @@ class _CustomGenericDropdownFieldState<T>
   @override
   void didUpdateWidget(covariant CustomGenericDropdownField<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // The parent owns the value, so a change made elsewhere has to reach the
-    // field's text — unless the user is mid-query, which must not be clobbered.
+    // Follow a value changed by the parent, unless the user is typing a query.
     if (oldWidget.value != widget.value && !_searchFocusNode.hasFocus) {
-      // A value set from elsewhere is not the one picked here, so the
-      // remembered label no longer describes it.
+      // The remembered label belongs to the old value.
       final selected = _selectedItem;
       if (selected != null) _pickedLabel = _labelOf(selected);
       _searchController.text = _selectedLabel;
@@ -179,17 +174,17 @@ class _CustomGenericDropdownFieldState<T>
     super.dispose();
   }
 
+  /// Opens the panel on focus, and restores the chosen value's label on blur so
+  /// a half-typed query never looks like a selection.
   void _onSearchFocusChanged() {
     if (_searchFocusNode.hasFocus) {
       if (!isPanelOpen) _open();
-      // Select-all, so the first keystroke replaces the current value rather
-      // than appending to it.
+      // Selected, so the first keystroke replaces the current value.
       _searchController.selection = TextSelection(
         baseOffset: 0,
         extentOffset: _searchController.text.length,
       );
     } else {
-      // A half-typed query must not linger looking like the chosen value.
       _searchController.text = _selectedLabel;
       _query = '';
       refreshPanel();
@@ -198,7 +193,7 @@ class _CustomGenericDropdownFieldState<T>
   }
 
   void _open() {
-    // A stale query would filter the list down before the user has typed.
+    // An old query would filter the list before the user has typed.
     _query = '';
     openPanel(
       searchable: _searchable,
@@ -218,11 +213,10 @@ class _CustomGenericDropdownFieldState<T>
     }
   }
 
-  /// Unfocuses the search box before closing the panel, so a tap-outside
-  /// dismiss leaves the field in the same state as picking an item or
-  /// tapping the chevron does. Left out, the field stays focused with the
-  /// panel gone — tapping it again fires no focus change, so the panel never
-  /// reopens, and typing updates the query with no panel left to show it in.
+  /// Closes the panel and unfocuses the search text.
+  ///
+  /// Both are needed: if the field stays focused, tapping it again changes no
+  /// focus and the panel never reopens.
   void _closeAndUnfocus() {
     _searchFocusNode.unfocus();
     closePanel();
@@ -230,15 +224,18 @@ class _CustomGenericDropdownFieldState<T>
 
   void _onQueryChanged(String value) {
     _query = value;
-    // The panel is a sibling in the Overlay, so it needs telling separately.
+    // The panel lives in the Overlay, so it has to be rebuilt separately.
     setState(() {});
     refreshPanel();
   }
 
+  /// Selects [item], shows its label in the field and closes the panel.
+  ///
+  /// Rows must call this rather than the `onChanged` callback, or the closed
+  /// field keeps its old text.
   void _pick(DropdownMenuItem<T> item) {
-    // Recorded before unfocusing: `unfocus()` runs the focus listener
-    // synchronously, and that restores the field's text from the current
-    // value — which the parent has not been told about yet.
+    // Set before unfocusing: the blur handler rewrites the text from the
+    // current value, which the parent has not changed yet.
     _pickedLabel = _labelOf(item);
     _query = '';
     _searchController.text = _pickedLabel ?? '';
@@ -256,7 +253,6 @@ class _CustomGenericDropdownFieldState<T>
       initialValue: widget.value,
       validator: widget.validator,
       builder: (field) {
-        // Keeps the enclosing Form in step with the value the parent owns.
         if (field.value != widget.value) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted) field.didChange(widget.value);
@@ -271,7 +267,7 @@ class _CustomGenericDropdownFieldState<T>
             errorText: field.errorText,
             enabled: _enabled,
             isFocused: isPanelOpen,
-            // A searchable field is a text input: the shell must not eat the
+            // A searchable field is a text input: the shell must not take the
             // tap that places the caret.
             onTap: _searchable ? null : _toggle,
             child: Row(
@@ -293,7 +289,6 @@ class _CustomGenericDropdownFieldState<T>
                           ),
                         )
                       : DefaultTextStyle(
-                          // §7 selected item: w600 at 16.
                           style: MoboType.fieldValue(
                             colors.textPrimary,
                           ).copyWith(fontSize: 16),
@@ -311,6 +306,7 @@ class _CustomGenericDropdownFieldState<T>
     );
   }
 
+  /// Clears the value, closes the panel and reports null.
   void _clear() {
     _pickedLabel = null;
     _query = '';
@@ -320,15 +316,13 @@ class _CustomGenericDropdownFieldState<T>
     widget.onChanged?.call(null);
   }
 
-  /// Clear when there is something to clear, otherwise the chevron.
+  /// The clear button when there is a value to clear, otherwise the chevron.
   ///
-  /// The chevron gets its own gesture target because the field itself is a
-  /// text input once searchable — a tap there places the caret rather than
-  /// opening the list.
+  /// The chevron has a tap target of its own, because a tap on a searchable
+  /// field places the caret instead of toggling the list.
   Widget _buildTrailing(MoboColors colors, DropdownMenuItem<T>? selected) {
     if (widget.allowClear && selected != null && _enabled) {
-      // A 36pt target: the bare glyph is half what a fingertip needs, and a
-      // near-miss opens the list instead of clearing.
+      // The bare icon is too small to tap; a near miss opens the list instead.
       return SizedBox(
         width: MoboSpacing.minTouchTarget,
         height: MoboSpacing.minTouchTarget,
@@ -343,17 +337,19 @@ class _CustomGenericDropdownFieldState<T>
     return GestureDetector(
       onTap: _enabled ? _toggle : null,
       behavior: HitTestBehavior.opaque,
-      child: Icon(
-        isPanelOpen ? Icons.arrow_drop_up : Icons.arrow_drop_down,
-        color: colors.textSecondary,
+      child: AnimatedRotation(
+        turns: isPanelOpen ? 0.5 : 0,
+        duration: const Duration(milliseconds: 200),
+        child: Icon(
+          HugeIcons.strokeRoundedArrowDown01,
+          size: 22,
+          color: colors.isDark ? Colors.white : Colors.grey[700],
+        ),
       ),
     );
   }
 
-  /// The closed field, doubling as the search box.
-  ///
-  /// There is no second search box inside the panel: two inputs for one list
-  /// is one too many, and the field is already where the user is looking.
+  /// The closed field as a text input, which is also the only search box.
   Widget _buildSearchInput(MoboColors colors) {
     return TextField(
       controller: _searchController,
@@ -370,8 +366,8 @@ class _CustomGenericDropdownFieldState<T>
           size: 16,
           italic: true,
         ),
-        // Every state, or one falls back to the theme outline and draws a
-        // second border inside the shell's own.
+        // Set for every state, or the theme's outline shows inside the shell's
+        // own border.
         border: InputBorder.none,
         enabledBorder: InputBorder.none,
         focusedBorder: InputBorder.none,
@@ -383,7 +379,6 @@ class _CustomGenericDropdownFieldState<T>
   Widget _buildPanel(BuildContext context, double maxHeight) {
     final colors = context.mobo;
 
-    // §7 popup: radius 16, elevation 4.
     return Material(
       elevation: 4,
       color: colors.popupSurface,
@@ -406,13 +401,11 @@ class _CustomGenericDropdownFieldState<T>
     if (items.isEmpty) {
       return Padding(
         padding: const EdgeInsets.all(24),
-        // heightFactor, or the panel stretches to its maximum around a single
-        // line and leaves a tall empty box under it.
+        // Without heightFactor the panel stretches to its full height around a
+        // single line.
         child: Center(
           heightFactor: 1,
           child: Text(
-            // The two empty states are not the same thing, and saying "No
-            // options" to someone mid-search reads as a broken list.
             _query.isEmpty ? 'No options' : 'No matches',
             style: MoboType.body(colors.textSecondary),
           ),
@@ -429,10 +422,6 @@ class _CustomGenericDropdownFieldState<T>
         final isSelected = item.value == widget.value;
 
         return InkWell(
-          // Through _pick, not straight to onChanged: picking has to update
-          // the field's own text and drop the query too, and calling the
-          // callback directly skipped both — so the chosen option never
-          // appeared in the closed field.
           onTap: () => _pick(item),
           child: Container(
             color: isSelected ? colors.primaryTint : null,
@@ -454,7 +443,6 @@ class _CustomGenericDropdownFieldState<T>
                     child: item.child,
                   ),
                 ),
-                // Only the selected row carries a mark.
                 if (isSelected)
                   Container(
                     width: 22,
@@ -478,8 +466,7 @@ class _CustomGenericDropdownFieldState<T>
   }
 }
 
-/// The string-valued form dropdown — [CustomGenericDropdownField] fixed to
-/// `String`, which is what most of the forms use.
+/// A [CustomGenericDropdownField] for `String` values, as most forms use.
 class CustomDropdownField extends StatelessWidget {
   final String? value;
   final String labelText;

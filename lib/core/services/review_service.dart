@@ -6,15 +6,15 @@ import '../../main.dart';
 import '../../shared/widgets/dialogs/rating_dialog.dart';
 import '../theme/app_theme.dart';
 
-/// In-app review prompt scheduling.
+/// Decides when to ask the user to rate the app.
 ///
 /// The rating dialog is offered once the user has opened the app
 /// [_thresholdOpens] times, logged [_thresholdEvents] significant events, or
-/// used the app for [_thresholdDays] days — whichever happens first.
+/// used the app for [_thresholdDays] days, whichever comes first.
 ///
-/// Showing the dialog deliberately writes no cooldown: only the user's answer
-/// does. "Rate" disables future prompts, low ratings postpone for six months,
-/// and "Ask me later" simply lets it come back on the next launch.
+/// Showing the dialog writes no cooldown, only the user's answer does. "Rate"
+/// (4 or 5 stars) stops future prompts, a low rating postpones them by 180
+/// days, and dismissing the dialog lets it come back on the next launch.
 class ReviewService {
   static final ReviewService _instance = ReviewService._internal();
 
@@ -24,31 +24,29 @@ class ReviewService {
 
   final InAppReview _inAppReview = InAppReview.instance;
 
-  /// Keys for SharedPreferences
   static const String _keyOpenCount = 'review_open_count';
   static const String _keyEventCount = 'review_event_count';
   static const String _keyFirstOpenDate = 'review_first_open_date';
   static const String _keyNextAllowedDate = 'review_next_allowed_date';
   static const String _keyNeverAskAgain = 'review_never_ask_again';
 
-  /// Thresholds — the prompt is offered on the 5th open.
   static const int _thresholdOpens = 5;
   static const int _thresholdEvents = 5;
   static const int _thresholdDays = 5;
 
   bool _wasRequestedThisRun = false;
 
-  /// Memoises this run's open tracking so the count is incremented exactly
-  /// once per launch, and so a check that races the tracking call still reads
-  /// the incremented value (see [checkAndShowRating]).
+  /// This run's open tracking. Kept so that a launch is counted once, and so
+  /// that [checkAndShowRating] can wait for the count.
   Future<void>? _openTracking;
 
+  /// Counts this launch. Later calls in the same run do nothing.
   Future<void> trackAppOpen() => _openTracking ??= _trackAppOpen();
 
+  /// Records the date of the first launch and adds one to the launch count.
   Future<void> _trackAppOpen() async {
     final prefs = await SharedPreferences.getInstance();
 
-    /// 1. First Open Date
     if (!prefs.containsKey(_keyFirstOpenDate)) {
       await prefs.setInt(
         _keyFirstOpenDate,
@@ -56,21 +54,22 @@ class ReviewService {
       );
     }
 
-    /// 2. Increment Open Count
     int currentOpens = prefs.getInt(_keyOpenCount) ?? 0;
     currentOpens++;
     await prefs.setInt(_keyOpenCount, currentOpens);
   }
 
+  /// Counts an action that shows the user is getting value from the app.
   Future<void> trackSignificantEvent() async {
     final prefs = await SharedPreferences.getInstance();
 
-    /// Increment Event Count
     int currentEvents = prefs.getInt(_keyEventCount) ?? 0;
     currentEvents++;
     await prefs.setInt(_keyEventCount, currentEvents);
   }
 
+  /// Shows the rating dialog on [context] when a threshold is reached. At most
+  /// once per run, and never after "Rate" or during a cooldown.
   Future<void> _checkAndRequestReview(
     SharedPreferences prefs, [
     BuildContext? context,
@@ -83,7 +82,6 @@ class ReviewService {
       return;
     }
 
-    /// Check if we are past the next allowed date
     int? nextAllowedEpoch = prefs.getInt(_keyNextAllowedDate);
     if (nextAllowedEpoch != null) {
       final nextAllowedDate = DateTime.fromMillisecondsSinceEpoch(
@@ -97,19 +95,16 @@ class ReviewService {
     if (await _inAppReview.isAvailable()) {
       bool shouldRequest = false;
 
-      /// Criteria 1: Nth usage (open)
       int openCount = prefs.getInt(_keyOpenCount) ?? 0;
       if (openCount >= _thresholdOpens) {
         shouldRequest = true;
       }
 
-      /// Criteria 2: Nth significant event
       int eventCount = prefs.getInt(_keyEventCount) ?? 0;
       if (eventCount >= _thresholdEvents) {
         shouldRequest = true;
       }
 
-      /// Criteria 3: N days usage
       int? firstOpenEpoch = prefs.getInt(_keyFirstOpenDate);
       if (firstOpenEpoch != null) {
         final firstOpenDate = DateTime.fromMillisecondsSinceEpoch(
@@ -122,19 +117,18 @@ class ReviewService {
       }
 
       if (shouldRequest) {
+        // Without a screen it is left out this time, rather than shown over a
+        // transition.
         if (context != null && context.mounted) {
           _wasRequestedThisRun = true;
 
           CustomRatingDialog.show(context);
-        } else {
-          /// No context yet — skip this run rather than showing the dialog
-          /// over a transition screen.
         }
       }
     }
   }
 
-  /// Postpone the review dialog by a specific duration
+  /// Holds back the rating dialog for [duration].
   Future<void> postponeReview(Duration duration) async {
     final prefs = await SharedPreferences.getInstance();
     final nextAllowedDate = DateTime.now().add(duration);
@@ -144,24 +138,26 @@ class ReviewService {
     );
   }
 
-  /// Track app open and show dialog if criteria met
+  /// Counts this launch and shows the rating dialog when it is due.
   Future<void> checkAndShowRating(BuildContext context) async {
-    /// Count this run's open before reading the count, so the prompt lands on
-    /// the Nth open rather than the N+1th depending on which callback ran
-    /// first.
+    // Counted before the check, so the dialog appears on the Nth launch
+    // whichever caller runs first.
     await trackAppOpen();
 
     final prefs = await SharedPreferences.getInstance();
+    if (!context.mounted) return;
     await _checkAndRequestReview(prefs, context);
   }
 
-  /// Force a review request. If the native dialog is suppressed by the store
-  /// (due to quotas), it will fall back to opening the Store Listing directly.
+  /// Asks the store for its own review dialog and postpones the app's by 30
+  /// days.
+  ///
+  /// Opens the store listing when the store dialog is not available. The stores
+  /// limit how often their dialog appears and do not report when it was not
+  /// shown.
   Future<void> forceRequestReview() async {
-    /// Update next allowed date to enforce cooldown period
     await postponeReview(const Duration(days: 30));
 
-    /// Show a small snackbar so the user knows the request is in flight
     scaffoldMessengerKey.currentState?.showSnackBar(
       SnackBar(
         content: const Text('Requesting store review...'),
@@ -185,21 +181,22 @@ class ReviewService {
     }
   }
 
-  /// Opens the store listing directly. Use this as a fallback or for a "Rate Us" button.
+  /// Opens the app's page in the store. Failures are ignored.
   Future<void> openStoreListing() async {
     try {
       await _inAppReview.openStoreListing();
-    } catch (e) {}
+    } catch (_) {
+      // No store on this device.
+    }
   }
 
-  /// Send email feedback for low ratings (1-3 stars)
+  /// Opens the mail app with a feedback message for a low rating.
   Future<void> sendEmailFeedback(double rating, String comment) async {
     try {
       final Uri emailLaunchUri = Uri(
         scheme: 'mailto',
         path: 'cybroplay@gmail.com',
 
-        /// Support email
         query: encodeQueryParameters(<String, String>{
           'subject':
               'Feedback for Mobo Inventory for Odoo (${rating.toInt()} Stars)',
@@ -210,10 +207,14 @@ class ReviewService {
 
       if (await canLaunchUrl(emailLaunchUri)) {
         await launchUrl(emailLaunchUri);
-      } else {}
-    } catch (e) {}
+      }
+    } catch (_) {
+      // No email app on this device.
+    }
   }
 
+  /// Encodes [params] for a `mailto:` link, with spaces as `%20`. [Uri] would
+  /// write them as `+`, which mail apps show as typed.
   String? encodeQueryParameters(Map<String, String> params) {
     return params.entries
         .map(
@@ -223,60 +224,9 @@ class ReviewService {
         .join('&');
   }
 
-  /// Permanently disable future review requests
+  /// Stops the rating dialog for good.
   Future<void> neverAskAgain() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyNeverAskAgain, true);
-  }
-
-  /// Current review tracking statistics, for debugging the prompt schedule.
-  Future<void> printReviewStats() async {
-    final prefs = await SharedPreferences.getInstance();
-
-    final int openCount = prefs.getInt(_keyOpenCount) ?? 0;
-    final int eventCount = prefs.getInt(_keyEventCount) ?? 0;
-    final int? firstOpenEpoch = prefs.getInt(_keyFirstOpenDate);
-    final int? nextAllowedEpoch = prefs.getInt(_keyNextAllowedDate);
-    final bool neverAskAgainSet = prefs.getBool(_keyNeverAskAgain) ?? false;
-
-    final buffer = StringBuffer()
-      ..writeln('[ReviewService] opens: $openCount / $_thresholdOpens')
-      ..writeln('[ReviewService] events: $eventCount / $_thresholdEvents');
-
-    if (firstOpenEpoch != null) {
-      final firstOpenDate = DateTime.fromMillisecondsSinceEpoch(firstOpenEpoch);
-      final daysSinceFirst = DateTime.now().difference(firstOpenDate).inDays;
-      buffer.writeln(
-        '[ReviewService] days since first open: '
-        '$daysSinceFirst / $_thresholdDays',
-      );
-    } else {
-      buffer.writeln('[ReviewService] first open not recorded yet');
-    }
-
-    if (nextAllowedEpoch != null) {
-      final nextAllowedDate = DateTime.fromMillisecondsSinceEpoch(
-        nextAllowedEpoch,
-      );
-      buffer.writeln('[ReviewService] next allowed: $nextAllowedDate');
-    } else {
-      buffer.writeln('[ReviewService] no cooldown set');
-    }
-
-    buffer.write('[ReviewService] never ask again: $neverAskAgainSet');
-
-    debugPrint(buffer.toString());
-  }
-
-  /// Reset all review tracking data (useful for testing)
-  Future<void> resetReviewTracking() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_keyOpenCount);
-    await prefs.remove(_keyEventCount);
-    await prefs.remove(_keyFirstOpenDate);
-    await prefs.remove(_keyNextAllowedDate);
-    await prefs.remove(_keyNeverAskAgain);
-    _openTracking = null;
-    _wasRequestedThisRun = false;
   }
 }

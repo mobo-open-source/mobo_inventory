@@ -15,21 +15,18 @@ import '../../features/settings/providers/settings_provider.dart';
 import '../services/odoo_metadata_service.dart';
 
 /// Drops everything loaded for the outgoing account, so every screen fetches
-/// again for the account now signed in (or shows nothing when signed out).
+/// again for the account now signed in, or shows nothing when signed out.
 ///
-/// Runs automatically on every account change — see `AccountChangeListener`
-/// — so login, logout, switch, add-account and the forced sign-outs all go
-/// through the same reset. Covers:
+/// Runs on every account change through `AccountChangeListener`. Covers:
 ///
-/// * every app-wide list provider — their *data*, not only their filters;
-/// * the companies, including the offline Isar copy and a pending company
-///   switch, which would otherwise offer the old account's companies;
+/// * the data and filters of every app-wide list provider;
+/// * the companies, with their offline copy and a pending company switch, which
+///   would otherwise offer the old account's companies;
 /// * the recent items and the Settings screen's per-server lists;
-/// * the "is this module installed?" cache, answered for the old server.
+/// * the installed-module answers of [OdooMetadataService].
 ///
 /// Providers scoped to a single route (warehouses, locations, pickings,
-/// manufacturing) are not listed: they are recreated whenever their screen
-/// is opened.
+/// manufacturing) are not listed: they are recreated with their screen.
 Future<void> resetAllAppProviders(BuildContext context) async {
   // Read up front: the awaits below may outlive this context.
   InventoryProductProvider? inventory;
@@ -69,8 +66,8 @@ Future<void> resetAllAppProviders(BuildContext context) async {
   replenishment.resetState();
   company.reset();
 
-  // The offline copy is cleared before companies are fetched again, so the
-  // fetch's own write for the new account cannot be wiped by it.
+  // Cleared before the companies are fetched again, so the fetch's own write
+  // for the new account is not wiped.
   try {
     await CompanyLocalDataSource().clear();
     final prefs = await SharedPreferences.getInstance();

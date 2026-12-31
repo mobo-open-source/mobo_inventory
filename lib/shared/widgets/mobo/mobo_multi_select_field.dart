@@ -1,17 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:hugeicons/hugeicons.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../design/mobo_tokens.dart';
+import '../forms/field_label.dart';
 import 'mobo_field_shell.dart';
 import 'mobo_overlay_panel.dart';
 
-/// The Mobo multi-select field, for many2many values such as taxes or tags.
+/// Form field for picking several values, such as an Odoo many2many of taxes or
+/// tags.
 ///
-/// Closed, the field shows the selection as removable chips — the first
-/// [maxVisibleChips], then a "+N more" chip. Tapping it opens a panel under
-/// the field with a title, a search box, a "Done" link and one checkbox row
-/// per option. Ticks apply straight away (the chips update behind the
-/// panel); "Done" or a tap outside closes it.
+/// Closed, it shows the selection as removable chips: the first
+/// [maxVisibleChips], then a "+N more" chip. A tap opens a panel under the
+/// field with a search box and one checkbox row per option. Ticks are reported
+/// through [onChanged] straight away; "Done" or a tap outside only closes the
+/// panel.
 class MoboMultiSelectField<T> extends StatefulWidget {
   const MoboMultiSelectField({
     super.key,
@@ -45,6 +48,10 @@ class MoboMultiSelectField<T> extends StatefulWidget {
   final bool isLoading;
   final bool enabled;
   final int maxVisibleChips;
+
+  /// Decides whether two options are the same; `==` when null.
+  ///
+  /// Pass one for types without their own equality, such as Odoo record maps.
   final bool Function(T, T)? compareFn;
   final String? Function(List<T>)? validator;
 
@@ -53,18 +60,20 @@ class MoboMultiSelectField<T> extends StatefulWidget {
       _MoboMultiSelectFieldState<T>();
 }
 
+/// Holds the current selection and runs the options panel.
 class _MoboMultiSelectFieldState<T> extends State<MoboMultiSelectField<T>>
     with MoboOverlayPanelMixin<MoboMultiSelectField<T>> {
   final TextEditingController _searchController = TextEditingController();
   String _query = '';
 
-  // Kept locally so ticks show immediately, before the parent rebuilds this
-  // widget with the new selection.
+  /// The selection, kept here so ticks show before the parent rebuilds this
+  /// widget.
   late List<T> _selected = List<T>.from(widget.selectedItems);
 
-  /// The selection when the panel opened. Selected options are listed first
-  /// by this snapshot rather than the live selection, so a row does not jump
-  /// to the top from under the finger the moment it is ticked.
+  /// The selection when the panel opened, which decides what is listed first.
+  ///
+  /// Using the live selection would make a row jump to the top the moment it is
+  /// ticked.
   List<T> _pinned = const [];
 
   bool get _enabled => widget.enabled && !widget.isLoading;
@@ -93,6 +102,7 @@ class _MoboMultiSelectFieldState<T> extends State<MoboMultiSelectField<T>>
 
   bool _isSelected(T item) => _selected.any((e) => _same(e, item));
 
+  /// The options matching the query, with those in [_pinned] first.
   List<T> get _visibleItems {
     final query = _query.trim().toLowerCase();
     final matches = query.isEmpty
@@ -107,6 +117,7 @@ class _MoboMultiSelectFieldState<T> extends State<MoboMultiSelectField<T>>
     return [...matches.where(pinned), ...matches.where((e) => !pinned(e))];
   }
 
+  /// Stores the selection, reports it to the parent and redraws the panel.
   void _setSelected(List<T> next) {
     setState(() => _selected = next);
     widget.onChanged(List<T>.from(next));
@@ -129,8 +140,7 @@ class _MoboMultiSelectFieldState<T> extends State<MoboMultiSelectField<T>>
     openPanel(searchable: true, builder: _buildPanel, onBarrierTap: _close);
   }
 
-  /// Unfocuses the panel's search box as well, so no keyboard is left up
-  /// for a panel that is gone.
+  /// Closes the panel and unfocuses its search box, so no keyboard is left up.
   void _close() {
     FocusManager.instance.primaryFocus?.unfocus();
     closePanel();
@@ -152,27 +162,73 @@ class _MoboMultiSelectFieldState<T> extends State<MoboMultiSelectField<T>>
           : (_) => widget.validator!(_selected),
       builder: (field) => CompositedTransformTarget(
         link: layerLink,
-        child: MoboFieldShell(
-          label: widget.label,
-          isRequired: widget.isRequired,
-          errorText: field.errorText,
-          enabled: _enabled,
-          isFocused: isPanelOpen,
-          // §7 — unlike a single select, the multi-select keeps a visible
-          // hairline at rest.
-          idleBorderColor: colors.isDark ? Colors.grey[700] : Colors.grey[300],
-          onTap: () => isPanelOpen ? _close() : _open(),
-          child: Row(
-            children: [
-              Expanded(child: _buildValue(colors)),
-              const SizedBox(width: 8),
-              Icon(
-                isPanelOpen ? Icons.arrow_drop_up : Icons.arrow_drop_down,
-                color: colors.textSecondary,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            LabeledField(
+              label: widget.label,
+              isRequired: widget.isRequired,
+              child: Opacity(
+                opacity: _enabled ? 1 : 0.6,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _enabled
+                      ? () => isPanelOpen ? _close() : _open()
+                      : null,
+                  child: _buildBox(colors, hasError: field.hasError),
+                ),
               ),
-            ],
-          ),
+            ),
+            if (field.hasError) FieldError(field.errorText!),
+          ],
         ),
+      ),
+    );
+  }
+
+  /// The closed field, which keeps a visible outline at rest.
+  Widget _buildBox(MoboColors colors, {required bool hasError}) {
+    final idle = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(MoboRadius.field),
+      borderSide: BorderSide(
+        color: hasError
+            ? colors.error
+            : colors.isDark
+            ? Colors.grey[700]!
+            : Colors.grey[300]!,
+      ),
+    );
+
+    return InputDecorator(
+      isFocused: isPanelOpen,
+      decoration:
+          AppTheme.fieldDecoration(
+            colors.isDark,
+            suffixIcon: SizedBox(
+              width: 48,
+              child: AnimatedRotation(
+                turns: isPanelOpen ? 0.5 : 0,
+                duration: const Duration(milliseconds: 200),
+                child: Icon(
+                  HugeIcons.strokeRoundedArrowDown01,
+                  size: 22,
+                  color: AppTheme.fieldIconColor(colors.isDark),
+                ),
+              ),
+            ),
+          ).copyWith(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 10,
+              vertical: 8,
+            ),
+            border: idle,
+            enabledBorder: idle,
+          ),
+      // With the padding, one row of chips is as tall as the 50px text fields.
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 34),
+        alignment: Alignment.centerLeft,
+        child: _buildValue(colors),
       ),
     );
   }
@@ -190,7 +246,7 @@ class _MoboMultiSelectFieldState<T> extends State<MoboMultiSelectField<T>>
             ),
           ),
           const SizedBox(width: 10),
-          Text('Loading...', style: MoboType.hint(colors.textSecondary)),
+          Text('Loading...', style: AppTheme.fieldHintStyle(colors.isDark)),
         ],
       );
     }
@@ -199,11 +255,7 @@ class _MoboMultiSelectFieldState<T> extends State<MoboMultiSelectField<T>>
         widget.hintText,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: MoboType.hint(
-          colors.isDark ? Colors.grey[400]! : Colors.grey[600]!,
-          size: 15,
-          italic: true,
-        ),
+        style: AppTheme.fieldHintStyle(colors.isDark),
       );
     }
 
@@ -234,12 +286,18 @@ class _MoboMultiSelectFieldState<T> extends State<MoboMultiSelectField<T>>
   }
 
   Widget _chip(MoboColors colors, T item) {
+    // The pale light-mode tint is too bright on a dark form.
+    final foreground = colors.isDark ? AppTheme.darkActiveText : colors.primary;
     return Container(
       padding: const EdgeInsets.only(left: 10, right: 4, top: 3, bottom: 3),
       decoration: BoxDecoration(
-        color: colors.primaryTint,
+        color: colors.isDark ? AppTheme.darkActiveFill : colors.primaryTint,
         borderRadius: BorderRadius.circular(MoboRadius.chip),
-        border: Border.all(color: colors.primary.withValues(alpha: 0.35)),
+        border: Border.all(
+          color: colors.isDark
+              ? AppTheme.darkActiveBorder
+              : colors.primary.withValues(alpha: 0.35),
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -249,12 +307,12 @@ class _MoboMultiSelectFieldState<T> extends State<MoboMultiSelectField<T>>
               widget.displayText(item),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: MoboType.chip(colors.primary),
+              style: MoboType.chip(foreground),
             ),
           ),
           const SizedBox(width: 2),
-          // Its own tap target, so removing a chip does not also open the
-          // panel through the shell's tap.
+          // A tap target of its own, so removing a chip does not open the
+          // panel.
           GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: _enabled
@@ -264,7 +322,7 @@ class _MoboMultiSelectFieldState<T> extends State<MoboMultiSelectField<T>>
                 : null,
             child: Padding(
               padding: const EdgeInsets.all(2),
-              child: Icon(Icons.close, size: 14, color: colors.primary),
+              child: Icon(Icons.close, size: 14, color: foreground),
             ),
           ),
         ],
@@ -272,11 +330,10 @@ class _MoboMultiSelectFieldState<T> extends State<MoboMultiSelectField<T>>
     );
   }
 
+  /// The panel: a title row with "Done", the search box and the options.
   Widget _buildPanel(BuildContext context, double maxHeight) {
     final colors = context.mobo;
 
-    // §7 popup: radius 16, elevation 4; a header row (title + "Done") with
-    // a bottom border, then the search box and the list.
     return Material(
       elevation: 4,
       color: colors.popupSurface,

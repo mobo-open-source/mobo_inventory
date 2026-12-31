@@ -1,107 +1,66 @@
-import 'dart:convert';
-import 'package:odoo_rpc/odoo_rpc.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../../../core/odoo/odoo_compat.dart';
+import '../../../core/odoo/odoo_datetime.dart';
+import '../../../core/odoo/odoo_read_group.dart';
+import '../../../core/services/list_cache.dart';
 import '../../../core/services/odoo_session_manager.dart';
 import '../models/manufacturing_transfer_model.dart';
-import '../../../core/odoo/odoo_compat.dart';
-import '../../../core/odoo/odoo_read_group.dart';
 
+/// Loads manufacturing orders (`mrp.production`) and caches the default list.
 class ManufacturingService {
-  /// Odoo's Manufacturing Orders menu opens on its "To Do" filter: the
-  /// orders still to be worked on. The dashboard's Manufacturing Orders
-  /// count and the list that card opens both use these states, so the
-  /// card's number is the list's total.
-  static const List<String> toDoStates = [
-    'draft',
-    'confirmed',
-    'progress',
-    'to_close',
+  /// The states behind the "To Manufacture" list of Odoo's Inventory Overview.
+  ///
+  /// The dashboard's count and the list it opens both use these, so that their
+  /// totals match.
+  static const List<String> toManufactureStates = ['confirmed'];
+
+  /// Limits orders to active operation types, as Odoo's Inventory Overview
+  /// does.
+  ///
+  /// Subcontracting orders (`WH/SBC/…`) use an operation type that Odoo creates
+  /// archived, so they are never listed.
+  static const List<dynamic> overviewTypeDomain = [
+    ['picking_type_id.active', '=', true],
   ];
 
-  // The cache holds the list's default ("To Do") view. The keys changed
-  // with that default so a cache of the old unfiltered list isn't shown.
-  static const String _cacheKeyData = 'manufacturing_todo_data';
-  static const String _groupCacheKeyPrefix = 'manufacturing_todo_group_';
-  static String _getGroupCacheKey(String groupBy) =>
-      '$_groupCacheKeyPrefix$groupBy';
-
+  /// Returns the cached default list, or an empty list when there is none.
   Future<List<ManufacturingTransfer>> loadCachedManufacturing() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final cached = prefs.getString(_cacheKeyData);
-      if (cached != null && cached.isNotEmpty) {
-        final List<dynamic> data = jsonDecode(cached);
-        return data
-            .map(
-              (e) => ManufacturingTransfer.fromJson(e as Map<String, dynamic>),
-            )
-            .toList();
-      }
-    } catch (e) {}
-    return [];
+    final rows = await ListCache.read('manufacturing');
+    if (rows is! List) return [];
+    return rows
+        .map(
+          (row) => ManufacturingTransfer.fromJson(
+            Map<String, dynamic>.from(row as Map),
+          ),
+        )
+        .toList();
   }
 
-  Future<void> cacheManufacturing(List<ManufacturingTransfer> items) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final data = items.map((p) => p.toJson()).toList();
-      await prefs.setString(_cacheKeyData, jsonEncode(data));
-    } catch (e) {}
-  }
+  /// Stores [items] as the cached default list.
+  Future<void> cacheManufacturing(List<ManufacturingTransfer> items) =>
+      ListCache.write('manufacturing', items.map((p) => p.toJson()).toList());
 
+  /// Returns the cached order count of each group for [groupBy].
   Future<Map<String, int>> loadCachedGroupSummary(String groupBy) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final cached = prefs.getString(_getGroupCacheKey(groupBy));
-      if (cached != null && cached.isNotEmpty) {
-        final Map<String, dynamic> data = jsonDecode(cached);
-        return data.map((key, value) => MapEntry(key, value as int));
-      }
-    } catch (e) {}
-    return {};
+    final counts = await ListCache.read('manufacturing_groups/$groupBy');
+    return counts is Map ? Map<String, int>.from(counts) : {};
   }
 
-  Future<void> cacheGroupSummary(
-    String groupBy,
-    Map<String, int> summary,
-  ) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_getGroupCacheKey(groupBy), jsonEncode(summary));
-    } catch (e) {}
-  }
+  /// Stores the order count of each group for [groupBy].
+  Future<void> cacheGroupSummary(String groupBy, Map<String, int> summary) =>
+      ListCache.write('manufacturing_groups/$groupBy', summary);
 
-  Future<void> clearCache() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_cacheKeyData);
-
-      final keys = prefs.getKeys();
-      for (final key in keys) {
-        if (key.startsWith(_groupCacheKeyPrefix)) {
-          await prefs.remove(key);
-        }
-      }
-    } catch (e) {}
-  }
-
-  Future<OdooClient?> _getClient() async {
-    try {
-      return await OdooSessionManager.getClientEnsured();
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// The `mrp.production` domain for the list filters. Shared by the list
-  /// below and the dashboard's counts.
+  /// Builds the `mrp.production` domain for the list filters.
+  ///
+  /// Shared by the list and the dashboard's counts. The dates filter on
+  /// `create_date`; the search matches the reference, the origin and the
+  /// product.
   static List<dynamic> buildDomain({
     String? searchQuery,
     List<String>? states,
     DateTime? startDate,
     DateTime? endDate,
   }) {
-    final domain = <dynamic>[];
+    final domain = <dynamic>[...overviewTypeDomain];
 
     if (states != null && states.isNotEmpty) {
       if (states.length == 1) {
@@ -116,12 +75,9 @@ class ManufacturingService {
       }
     }
 
-    if (startDate != null) {
-      domain.add(['create_date', '>=', startDate.toIso8601String()]);
-    }
-    if (endDate != null) {
-      domain.add(['create_date', '<=', endDate.toIso8601String()]);
-    }
+    domain.addAll(
+      odooDayRangeDomain('create_date', start: startDate, end: endDate),
+    );
 
     if (searchQuery != null && searchQuery.isNotEmpty) {
       domain.add('|');
@@ -134,6 +90,9 @@ class ManufacturingService {
     return domain;
   }
 
+  /// Loads one page of orders, the latest created first.
+  ///
+  /// [domainOverride], a group's own domain, replaces every other filter.
   Future<List<ManufacturingTransfer>> fetchProductions({
     String? searchQuery,
     List<String>? states,
@@ -141,59 +100,53 @@ class ManufacturingService {
     DateTime? endDate,
     int limit = 20,
     int offset = 0,
+    List<dynamic>? domainOverride,
   }) async {
-    final client = await _getClient();
-    if (client == null) return [];
+    final domain =
+        domainOverride ??
+        buildDomain(
+          searchQuery: searchQuery,
+          states: states,
+          startDate: startDate,
+          endDate: endDate,
+        );
 
-    final domain = buildDomain(
-      searchQuery: searchQuery,
-      states: states,
-      startDate: startDate,
-      endDate: endDate,
-    );
+    final compat = await OdooCompat.current();
+    final result = await OdooSessionManager.callKwWithCompany({
+      'model': 'mrp.production',
+      'method': 'search_read',
+      'args': [domain],
+      'kwargs': {
+        'fields': [
+          'id',
+          'name',
+          'state',
+          'origin',
+          'product_id',
+          'product_qty',
+          compat.mrpProductionUomField,
+          'date_start',
+          'date_finished',
+          'create_date',
+        ],
+        'limit': limit,
+        'offset': offset,
 
-    try {
-      final compat = await OdooCompat.current();
-      final result = await OdooSessionManager.callKwWithCompany({
-        'model': 'mrp.production',
-        'method': 'search_read',
-        'args': [domain],
-        'kwargs': {
-          'fields': [
-            'id',
-            'name',
-            'state',
-            'origin',
-            'product_id',
-            'product_qty',
-            compat.mrpProductionUomField,
-            'date_start',
-            'date_finished',
-            'create_date',
-          ],
-          'limit': limit,
-          'offset': offset,
+        'order': 'create_date desc',
+      },
+    });
 
-          'order': 'create_date desc',
-        },
-      });
-
-      final list = (result as List).cast<Map<String, dynamic>>();
-      return list.map((e) => ManufacturingTransfer.fromJson(e)).toList();
-    } catch (e) {
-      rethrow;
-    }
+    final list = (result as List).cast<Map<String, dynamic>>();
+    return list.map((e) => ManufacturingTransfer.fromJson(e)).toList();
   }
 
+  /// Counts the orders matching the filters.
   Future<int> getProductionsCount({
     String? searchQuery,
     List<String>? states,
     DateTime? startDate,
     DateTime? endDate,
   }) async {
-    final client = await _getClient();
-    if (client == null) return 0;
-
     final domain = buildDomain(
       searchQuery: searchQuery,
       states: states,
@@ -201,29 +154,27 @@ class ManufacturingService {
       endDate: endDate,
     );
 
-    try {
-      final result = await OdooSessionManager.callKwWithCompany({
-        'model': 'mrp.production',
-        'method': 'search_count',
-        'args': [domain],
-        'kwargs': {},
-      });
-      return result as int;
-    } catch (e) {
-      rethrow;
-    }
+    final result = await OdooSessionManager.callKwWithCompany({
+      'model': 'mrp.production',
+      'method': 'search_count',
+      'args': [domain],
+      'kwargs': {},
+    });
+    return result as int;
   }
 
+  /// Counts the orders of each group, keyed by the group's label.
+  ///
+  /// [domainsOut] receives each group's Odoo domain under the same key, for
+  /// [fetchProductions]'s `domainOverride`.
   Future<Map<String, int>> fetchGroupSummary({
     required String groupByField,
     String? searchQuery,
     List<String>? states,
     DateTime? startDate,
     DateTime? endDate,
+    Map<String, List<dynamic>>? domainsOut,
   }) async {
-    final client = await _getClient();
-    if (client == null) return {};
-
     final domain = buildDomain(
       searchQuery: searchQuery,
       states: states,
@@ -231,25 +182,29 @@ class ManufacturingService {
       endDate: endDate,
     );
 
-    try {
-      final result = await OdooReadGroup.counts(
-        model: 'mrp.production',
-        domain: domain,
-        groupBy: groupByField,
-      );
+    final result = await OdooReadGroup.counts(
+      model: 'mrp.production',
+      domain: domain,
+      groupBy: groupByField,
+    );
 
-      final map = <String, int>{};
-      for (final group in result) {
-        final key = _extractGroupKey(group, groupByField);
-        final count = (group['__count'] ?? 0) as int;
-        map[key] = count;
-      }
-      return map;
-    } catch (e) {
-      return {};
+    final map = <String, int>{};
+    for (final group in result) {
+      final key = _extractGroupKey(group, groupByField);
+      final count = (group['__count'] ?? 0) as int;
+      map[key] = count;
+      final rawDomain = group['__domain'];
+      domainsOut?[key] = rawDomain is List
+          ? List<dynamic>.from(rawDomain)
+          : [
+              ...domain,
+              [groupByField, '=', group[groupByField] ?? false],
+            ];
     }
+    return map;
   }
 
+  /// The label of a group row, or `Undefined` for an empty value.
   String _extractGroupKey(Map group, String groupByField) {
     final value = group[groupByField];
     if (value == null || value == false) return 'Undefined';

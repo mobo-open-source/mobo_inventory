@@ -3,25 +3,35 @@ import 'package:hugeicons/hugeicons.dart';
 
 import '../../../core/theme/app_theme.dart';
 
-/// A versatile badge widget for displaying statuses (e.g., transfers, orders, invoices) with consistent styling.
+/// Small coloured badge for the state of a record.
+///
+/// The named factories turn an Odoo state into its label and colour. The plain
+/// constructor shows [status] as it is, in grey, unless a [style] is given.
 class StatusBadge extends StatelessWidget {
   final String status;
   final StatusBadgeStyle? style;
 
   const StatusBadge({super.key, required this.status, this.style});
 
+  /// Badge for the state of a transfer (`stock.picking`).
   factory StatusBadge.transfer(String state) {
     return StatusBadge(status: state, style: _getTransferStyle(state));
   }
 
+  /// Badge for the state of a sales order (`sale.order`).
   factory StatusBadge.order(String state) {
     return StatusBadge(status: state, style: _getOrderStyle(state));
   }
 
+  /// Badge for the state of an invoice (`account.move`).
   factory StatusBadge.invoice(String state) {
     return StatusBadge(status: state, style: _getInvoiceStyle(state));
   }
 
+  /// Label and colour of a transfer state.
+  ///
+  /// `waiting` and `confirmed` both read "Waiting". An unknown state is shown
+  /// as it is, in grey.
   static StatusBadgeStyle _getTransferStyle(String state) {
     switch (state.toLowerCase()) {
       case 'draft':
@@ -103,7 +113,6 @@ class StatusBadge extends StatelessWidget {
     final badgeStyle =
         style ?? StatusBadgeStyle(label: status, color: StatusColors.grey);
 
-    // §10 — the canonical status badge.
     return StatusColors.buildStatusBadge(
       badgeStyle.label,
       badgeStyle.color,
@@ -112,7 +121,7 @@ class StatusBadge extends StatelessWidget {
   }
 }
 
-/// Defines the visual style for a [StatusBadge].
+/// The label and colour of a [StatusBadge]. The [icon] is not drawn.
 class StatusBadgeStyle {
   final String label;
   final Color color;

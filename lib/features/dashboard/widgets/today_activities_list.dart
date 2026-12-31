@@ -4,6 +4,7 @@ import '../../../core/theme/app_theme.dart';
 import '../models/today_activity.dart';
 import 'dashboard_empty_card.dart';
 
+/// The dashboard's section of the user's activities due today or overdue.
 class TodayActivitiesList extends StatelessWidget {
   final List<TodayActivity> items;
   final bool isLoading;
@@ -48,11 +49,11 @@ class TodayActivitiesList extends StatelessWidget {
             subtitle: 'Your recent activities will appear here',
           )
         else
-          // Stacked and full width, like the other sections: a row of fixed
-          // 260px tiles left a lone activity as a short card.
           ListView.separated(
             physics: const NeverScrollableScrollPhysics(),
             shrinkWrap: true,
+            // Unclipped, so the cards' shadows aren't cut at the edges.
+            clipBehavior: Clip.none,
             itemCount: items.length,
             separatorBuilder: (_, __) => const SizedBox(height: 12),
             itemBuilder: (ctx, i) => _tile(context, items[i]),
@@ -91,18 +92,34 @@ class TodayActivitiesList extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
-                    color: isDark ? Colors.white : AppTheme.textPrimary,
+                    color: AppTheme.primaryColor,
                   ),
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  _subtitle(a),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: isDark ? Colors.grey[400] : Colors.grey[600],
-                  ),
+                Row(
+                  children: [
+                    Container(
+                      width: 4,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: (isDark ? Colors.grey[400]! : Colors.grey[600]!)
+                            .withValues(alpha: 0.6),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        _subtitle(a),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: isDark ? Colors.grey[400] : Colors.grey[600],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -137,8 +154,8 @@ class TodayActivitiesList extends StatelessWidget {
   Widget _shimmerList(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Shimmer.fromColors(
-      baseColor: isDark ? Colors.grey[800]! : Colors.grey[300]!,
-      highlightColor: isDark ? Colors.grey[700]! : Colors.grey[100]!,
+      baseColor: AppTheme.shimmerBase(isDark),
+      highlightColor: AppTheme.shimmerHighlight(isDark),
       child: Column(
         children: List.generate(4, (i) => i)
             .map(

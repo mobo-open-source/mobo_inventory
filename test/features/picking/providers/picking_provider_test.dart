@@ -108,6 +108,7 @@ void main() {
           states: any(named: 'states'),
           startDate: any(named: 'startDate'),
           endDate: any(named: 'endDate'),
+          domainsOut: any(named: 'domainsOut'),
         ),
       ).thenAnswer((_) async => summary);
 

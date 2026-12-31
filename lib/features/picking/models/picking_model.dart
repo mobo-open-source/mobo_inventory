@@ -1,5 +1,6 @@
 import '../../../core/utils/odoo_value.dart';
 
+/// A `stock.picking` record as the picking lists show it.
 class Picking {
   final int id;
   final String name;
@@ -21,6 +22,7 @@ class Picking {
     this.partnerName,
   });
 
+  /// Reads a picking from an Odoo record or from the offline cache.
   factory Picking.fromJson(Map<String, dynamic> json) {
     String? partner;
     final partnerField = json['partner_id'];
@@ -54,6 +56,9 @@ class Picking {
     );
   }
 
+  /// Writes the picking for the offline cache.
+  ///
+  /// The partner and operation type are kept by name only, with 0 as their id.
   Map<String, dynamic> toJson() {
     return {
       'id': id,

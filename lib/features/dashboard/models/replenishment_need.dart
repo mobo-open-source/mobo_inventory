@@ -1,4 +1,4 @@
-/// Model representing a product that needs replenishment based on orderpoints.
+/// A reordering rule (orderpoint) and how much it proposes to order.
 class ReplenishmentNeed {
   final int productId;
   final String productName;
@@ -7,8 +7,9 @@ class ReplenishmentNeed {
   final double maxQty;
   final double onHand;
 
-  /// On hand plus incoming minus outgoing at the orderpoint's location —
-  /// what Odoo compares with [minQty] to decide whether to reorder.
+  /// On hand plus incoming minus outgoing at the rule's location.
+  ///
+  /// Odoo compares it with [minQty] to decide whether to reorder.
   final double forecast;
 
   /// What Odoo's Replenishment screen proposes ordering ("To Order").

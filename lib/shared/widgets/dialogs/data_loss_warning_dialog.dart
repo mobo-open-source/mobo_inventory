@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
 import '../../../core/theme/app_theme.dart';
 
-/// A high-priority warning dialog alerting the user about potential data loss.
+/// Warns that an action will lose data, with a red confirm button.
+///
+/// Confirming pops with true and then calls [onConfirm]. Cancelling pops with
+/// false, unless [onCancel] is set, which then has to close the dialog itself.
 class DataLossWarningDialog extends StatelessWidget {
   final String title;
   final String message;
@@ -133,6 +136,9 @@ class DataLossWarningDialog extends StatelessWidget {
     );
   }
 
+  /// Shows the warning and returns true to go on or false to stay.
+  ///
+  /// A tap outside does not close it. The back button does, and returns null.
   static Future<bool?> show({
     required BuildContext context,
     required String title,

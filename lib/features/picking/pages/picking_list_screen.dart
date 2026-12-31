@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:provider/provider.dart';
+import '../../../core/odoo/odoo_read_group.dart';
+import '../../../shared/widgets/cards/group_section_card.dart';
 import '../../../shared/widgets/loaders/list_shimmer.dart';
 import '../../../shared/widgets/pagination/pagination_controls.dart';
 import '../providers/picking_provider.dart';
@@ -11,7 +13,6 @@ import '../../../shared/widgets/filters/premium_filter_bottom_sheet.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/filters/active_filters_badge.dart';
 import '../../../shared/widgets/filters/group_by_pill.dart';
-import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/debouncer.dart';
 import '../../../core/services/error_manager.dart';
 import '../../../core/services/haptics_service.dart';
@@ -20,10 +21,12 @@ import '../../../shared/widgets/connection_status_widget.dart';
 import '../../../shared/widgets/search/mobo_search_filter_bar.dart';
 import '../../../shared/widgets/layout/collapsible_header_layout.dart';
 
-/// A generic screen for displaying various types of stock pickings (Receipts, Deliveries, etc.).
+/// A read-only list of the pickings of one operation type, with search,
+/// filters, grouping and pages.
 ///
-/// Features search, advanced filtering by status and date range, and grouped
-/// views to streamline stock movements and picking operations.
+/// Reads its data from the [PickingProvider] above it. Used by
+/// [ReceiptListScreen], [DeliveryListScreen], [InternalTransferListScreen] and
+/// [PosOrderListScreen].
 class PickingListScreen extends StatefulWidget {
   final String title;
   final String pickingTypeCode;
@@ -38,11 +41,15 @@ class PickingListScreen extends StatefulWidget {
   State<PickingListScreen> createState() => _PickingListScreenState();
 }
 
+/// Holds the search field and which groups are open.
 class _PickingListScreenState extends State<PickingListScreen> {
   final TextEditingController _searchController = TextEditingController();
   final Debouncer _searchDebouncer = Debouncer(milliseconds: 500);
   final Map<String, bool> _expandedGroups = {};
   bool _allGroupsExpanded = false;
+
+  /// Expanded groups whose first pickings are being fetched.
+  final Set<String> _loadingGroups = {};
 
   @override
   void initState() {
@@ -65,21 +72,28 @@ class _PickingListScreenState extends State<PickingListScreen> {
     super.dispose();
   }
 
+  /// Searches once the user has stopped typing.
   void _onSearchChanged() {
     _searchDebouncer.run(() {
       if (!mounted) return;
-      context.read<PickingProvider>().fetchPickings(
-        searchQuery: _searchController.text.trim(),
-        forceRefresh: true,
-      );
+      final provider = context.read<PickingProvider>();
+      final query = _searchController.text.trim();
+      if (query == provider.searchQuery) return;
+      provider.fetchPickings(searchQuery: query, forceRefresh: true);
+      if (provider.selectedGroupBy != null) provider.fetchGroupSummary();
       HapticsService.light();
     });
   }
 
+  /// Reloads the list, bringing back its default filter when none is set.
   Future<void> _onRefresh() async {
-    await context.read<PickingProvider>().fetchPickings(forceRefresh: true);
+    final provider = context.read<PickingProvider>();
+    provider.restoreDefaultFilters();
+    await provider.fetchPickings(forceRefresh: true);
+    if (provider.selectedGroupBy != null) await provider.fetchGroupSummary();
   }
 
+  /// Clears the search, the filters and the grouping, then reloads.
   void _clearAllFilters() {
     _searchController.clear();
     final provider = context.read<PickingProvider>();
@@ -87,8 +101,10 @@ class _PickingListScreenState extends State<PickingListScreen> {
     provider.fetchPickings(forceRefresh: true);
   }
 
+  /// Turns a label into the key the filter sheet returns its value under.
   static String _snake(String s) => s.toLowerCase().replaceAll(' ', '_');
 
+  /// Opens the filter and group-by sheet and applies what the user picks.
   void _showFilterBottomSheet() {
     final provider = context.read<PickingProvider>();
 
@@ -132,6 +148,12 @@ class _PickingListScreenState extends State<PickingListScreen> {
       ],
     );
 
+    // A date grouping is stored as `scheduled_date:<unit>`; the sheet shows
+    // it as the Date option with that unit's chip selected.
+    final dateUnit = OdooReadGroup.dateUnitOf(
+      provider.selectedGroupBy,
+      'scheduled_date',
+    );
     final groupByGroup = FilterGroup(
       title: 'Group By',
       options: [
@@ -143,7 +165,8 @@ class _PickingListScreenState extends State<PickingListScreen> {
         FilterOption(
           title: 'Date',
           subtitle: 'Group by scheduled date',
-          value: provider.selectedGroupBy == 'scheduled_date',
+          value: dateUnit != null,
+          selectedValue: dateUnit,
         ),
         FilterOption(
           title: 'Priority',
@@ -178,14 +201,22 @@ class _PickingListScreenState extends State<PickingListScreen> {
           'scheduled_date': 'date',
           'priority': 'priority',
         }.entries) {
-          if (values['group_by_${_snake(entry.value)}'] == true) {
-            groupBy = entry.key;
+          final key = 'group_by_${_snake(entry.value)}';
+          if (values[key] == true) {
+            // Date also carries the Year/Quarter/Month/Week/Day chip.
+            groupBy = entry.key == 'scheduled_date'
+                ? OdooReadGroup.dateGroupBy(
+                    entry.key,
+                    values['${key}_value'] as String?,
+                  )
+                : entry.key;
             break;
           }
         }
 
         provider.setGroupBy(groupBy);
         provider.fetchPickings(
+          updateDates: true,
           states: states,
           startDate: startDate,
           endDate: endDate,
@@ -210,7 +241,7 @@ class _PickingListScreenState extends State<PickingListScreen> {
           serverUnreachable: true,
           onRetry: () async {
             await sessionService.checkConnectivity();
-            if (!sessionService.isServerUnreachable && mounted) {
+            if (!sessionService.isServerUnreachable && context.mounted) {
               context.read<PickingProvider>().fetchPickings(forceRefresh: true);
             }
           },
@@ -238,8 +269,6 @@ class _PickingListScreenState extends State<PickingListScreen> {
           ),
         ),
       ),
-      // On a short screen (a phone in landscape) the search bar and filter
-      // row scroll away with the list instead of staying pinned over it.
       body: CollapsibleHeaderLayout(
         header: Column(
           mainAxisSize: MainAxisSize.min,
@@ -278,8 +307,7 @@ class _PickingListScreenState extends State<PickingListScreen> {
                           ),
                         ),
                       ),
-                      // A grouped list pages its groups, as Odoo's pager
-                      // does; each group carries its own count.
+                      // A grouped list shows its number of groups instead.
                       if (provider.selectedGroupBy != null) ...[
                         if (provider.groupSummary.isNotEmpty)
                           PaginationControls(
@@ -352,23 +380,21 @@ class _PickingListScreenState extends State<PickingListScreen> {
               );
             }
 
+            final hasActiveFilters =
+                _activeFilterCount(provider) > 0 ||
+                provider.selectedGroupBy != null;
+
             if (provider.items.isEmpty) {
-              final hasActiveFilters =
-                  _activeFilterCount(provider) > 0 ||
-                  provider.selectedGroupBy != null;
+              if (hasActiveFilters) return _buildNoResults();
               return ListView(
                 children: [
                   const SizedBox(height: 48),
                   EmptyState(
                     title: 'No ${widget.title.toLowerCase()} found',
-                    subtitle: hasActiveFilters
-                        ? 'Try adjusting your filters'
-                        : '${widget.title} will appear here',
+                    subtitle: '${widget.title} will appear here',
                     lottieAsset: 'assets/lotties/empty ghost.json',
-                    actionLabel: hasActiveFilters
-                        ? 'Clear All Filters'
-                        : 'Refresh',
-                    onAction: hasActiveFilters ? _clearAllFilters : _onRefresh,
+                    actionLabel: 'Refresh',
+                    onAction: _onRefresh,
                   ),
                 ],
               );
@@ -394,20 +420,10 @@ class _PickingListScreenState extends State<PickingListScreen> {
                 _expandedGroups.putIfAbsent(groupKey, () => false);
               }
 
-              if (provider.groupSummary.isEmpty) {
-                return EmptyState(
-                  title: 'No groups found',
-                  subtitle: 'Try reloading the groups',
-                  lottieAsset: 'assets/lotties/empty ghost.json',
-                  actionLabel: 'Reload Groups',
-                  onAction: () async {
-                    await provider.fetchGroupSummary();
-                  },
-                );
-              }
+              if (provider.groupSummary.isEmpty) return _buildNoResults();
 
-              // On a short screen the "N groups / Expand All" row is the
-              // list's first item, so it scrolls away with the header.
+              // On a short screen the toolbar is the list's first item, so it
+              // scrolls away with the header.
               final compact = isCompactHeight(context);
               final groupKeys = provider.groupSummary.keys.toList();
               final groupList = RefreshIndicator(
@@ -427,7 +443,6 @@ class _PickingListScreenState extends State<PickingListScreen> {
                       provider,
                       groupKeys[compact ? index - 1 : index],
                       isDark,
-                      theme,
                     );
                   },
                 ),
@@ -502,7 +517,7 @@ class _PickingListScreenState extends State<PickingListScreen> {
                     for (final key in provider.groupSummary.keys) {
                       if (provider.loadedGroups[key] == null ||
                           provider.loadedGroups[key]!.isEmpty) {
-                        await provider.loadGroupPickings(key);
+                        await _loadGroup(provider, key);
                       }
                     }
                   },
@@ -535,88 +550,69 @@ class _PickingListScreenState extends State<PickingListScreen> {
     );
   }
 
-  /// One collapsible group: the §12 grouped section header shell with the
-  /// group's pickings below it once expanded.
+  /// One collapsible group with its pickings.
   Widget _buildGroupTile(
     PickingProvider provider,
     String groupKey,
     bool isDark,
-    ThemeData theme,
   ) {
     final count = provider.groupSummary[groupKey]!;
     final isExpanded = _expandedGroups[groupKey] ?? false;
     final loadedItems = provider.loadedGroups[groupKey] ?? [];
+    // Every picking title is a plural, so the singular drops its last letter.
+    final noun = widget.title.toLowerCase();
 
-    return Container(
-      decoration: BoxDecoration(
-        // grey[900] in dark so the grey[850] cards nested in the group stay
-        // visible.
-        color: isDark ? Colors.grey[900] : Colors.white,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : Colors.black.withValues(alpha: 0.06),
-        ),
-        boxShadow: AppShadows.card,
+    return GroupSectionCard(
+      title: groupKey,
+      subtitle: count == 1
+          ? '1 ${noun.substring(0, noun.length - 1)}'
+          : '$count $noun',
+      isExpanded: isExpanded,
+      isLoading: _loadingGroups.contains(groupKey),
+      onToggle: () async {
+        setState(() {
+          _expandedGroups[groupKey] = !isExpanded;
+        });
+        if (!isExpanded && loadedItems.isEmpty) {
+          await _loadGroup(provider, groupKey);
+        }
+      },
+      body: Column(
+        children: loadedItems
+            .map((item) => PickingListTile(picking: item, isDark: isDark))
+            .toList(),
       ),
-      margin: const EdgeInsets.only(bottom: 8),
-      child: Column(
+    );
+  }
+
+  /// Fetches the first pickings of [groupKey], showing the group's spinner
+  /// meanwhile.
+  Future<void> _loadGroup(PickingProvider provider, String groupKey) async {
+    if (!mounted) return;
+    setState(() => _loadingGroups.add(groupKey));
+    try {
+      await provider.loadGroupPickings(groupKey);
+    } finally {
+      if (mounted) setState(() => _loadingGroups.remove(groupKey));
+    }
+  }
+
+  /// The empty state for a search or filter without results, with a button
+  /// that clears them all.
+  Widget _buildNoResults() {
+    return RefreshIndicator(
+      onRefresh: _onRefresh,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
         children: [
-          InkWell(
-            onTap: () async {
-              setState(() {
-                _expandedGroups[groupKey] = !isExpanded;
-              });
-              if (!isExpanded && loadedItems.isEmpty) {
-                await provider.loadGroupPickings(groupKey);
-                if (mounted) setState(() {});
-              }
-            },
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            splashColor: Colors.transparent,
-            highlightColor: Colors.transparent,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      groupKey,
-                      style: TextStyle(
-                        color: isDark ? Colors.white : Colors.black,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 14,
-                      ),
-                    ),
-                  ),
-                  StatusColors.buildStatusBadge(
-                    '$count',
-                    theme.primaryColor,
-                    isDark: isDark,
-                  ),
-                  const SizedBox(width: 8),
-                  Icon(
-                    isExpanded
-                        ? Icons.keyboard_arrow_up
-                        : Icons.keyboard_arrow_down,
-                    color: isDark ? Colors.white70 : Colors.black87,
-                  ),
-                ],
-              ),
-            ),
+          const SizedBox(height: 48),
+          EmptyState(
+            title: 'No results found',
+            subtitle: 'Try adjusting your filters or group by',
+            lottieAsset: 'assets/lotties/empty ghost.json',
+            actionLabel: 'Clear All Filters',
+            onAction: _clearAllFilters,
           ),
-          if (isExpanded)
-            Padding(
-              padding: const EdgeInsets.only(left: 16, right: 16, bottom: 16),
-              child: Column(
-                children: loadedItems
-                    .map(
-                      (item) => PickingListTile(picking: item, isDark: isDark),
-                    )
-                    .toList(),
-              ),
-            ),
         ],
       ),
     );
@@ -628,11 +624,12 @@ class _PickingListScreenState extends State<PickingListScreen> {
   }
 
   String _groupByLabel(String? key) {
-    switch (key) {
+    switch (key?.split(':').first) {
       case 'state':
         return 'Status';
       case 'scheduled_date':
-        return 'Date';
+        final unit = OdooReadGroup.dateUnitOf(key, 'scheduled_date')!;
+        return 'Date (${unit[0].toUpperCase()}${unit.substring(1)})';
       case 'priority':
         return 'Priority';
       default:
@@ -640,6 +637,7 @@ class _PickingListScreenState extends State<PickingListScreen> {
     }
   }
 
+  /// Counts the active filters, including the search.
   int _activeFilterCount(PickingProvider provider) {
     int count = 0;
     if (provider.states.isNotEmpty) count++;
@@ -659,10 +657,8 @@ class _PickingListScreenState extends State<PickingListScreen> {
   }
 }
 
-/// A specialized screen for managing outgoing stock deliveries.
-///
-/// Opened from the dashboard's Delivery Orders card, so it starts on the
-/// same "To Process" (Ready) filter the card counts.
+/// The delivery orders, opened from the dashboard's card on the same "To
+/// Process" filter the card counts.
 class DeliveryListScreen extends StatelessWidget {
   const DeliveryListScreen({super.key});
 
@@ -681,10 +677,8 @@ class DeliveryListScreen extends StatelessWidget {
   }
 }
 
-/// A specialized screen for managing incoming stock receipts.
-///
-/// Opened from the dashboard's Receipts card, so it starts on the same
-/// "To Process" (Ready) filter the card counts.
+/// The receipts, opened from the dashboard's card on the same "To Process"
+/// filter the card counts.
 class ReceiptListScreen extends StatelessWidget {
   const ReceiptListScreen({super.key});
 
@@ -703,9 +697,11 @@ class ReceiptListScreen extends StatelessWidget {
   }
 }
 
-/// The internal transfers to process, as a plain picking list — what the
-/// dashboard's Internal Transfers card opens, on the same "To Process"
-/// filter the card counts.
+/// The internal transfers, opened from the dashboard's card on the same "To
+/// Process" filter the card counts.
+///
+/// Limited to the card's operation types; see
+/// [PickingService.internalTransferTypeIds].
 class InternalTransferListScreen extends StatelessWidget {
   const InternalTransferListScreen({super.key});
 
@@ -715,6 +711,8 @@ class InternalTransferListScreen extends StatelessWidget {
       create: (_) => PickingProvider(
         pickingTypeCode: 'internal',
         initialStates: PickingService.toProcessStates,
+        service: PickingService(internalTransfers: true),
+        cacheName: 'internal_transfers',
       )..fetchPickings(),
       child: const PickingListScreen(
         title: 'Internal Transfers',
@@ -724,8 +722,9 @@ class InternalTransferListScreen extends StatelessWidget {
   }
 }
 
-/// Point of Sale's pickings to process — what the dashboard's PoS Orders card
-/// opens. They are outgoing, but kept apart from Delivery Orders as in Odoo.
+/// The Point of Sale pickings, opened from the dashboard's PoS Orders card.
+///
+/// They are outgoing, but kept apart from Delivery Orders as in Odoo.
 class PosOrderListScreen extends StatelessWidget {
   const PosOrderListScreen({super.key});
 

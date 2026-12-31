@@ -52,6 +52,7 @@ class _FakePickingProvider extends PickingProvider {
     List<String>? states,
     DateTime? startDate,
     DateTime? endDate,
+    bool updateDates = false,
     bool forceRefresh = false,
   }) async {
     if (forceRefresh) refreshCalls++;

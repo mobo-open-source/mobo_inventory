@@ -3,7 +3,16 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_theme.dart';
 
-/// A highly customizable dialog component used throughout the app for alerts, confirmations, and simple inputs.
+/// The app's standard dialog for alerts, confirmations and short text input.
+///
+/// For the usual cases call [confirm] or [prompt]. Otherwise it shows the
+/// [title] and [message], the optional [body] and text field ([showInput]), and
+/// one or two buttons. The second button needs both [secondaryLabel] and
+/// [onSecondary]. The callbacks have to close the dialog themselves.
+///
+/// [destructivePrimary] draws the icon in warning orange; the button keeps its
+/// colour. [topIconCentered] places the icon above a centred title instead of
+/// beside it.
 class CommonDialog extends StatelessWidget {
   final String title;
   final String? message;
@@ -47,11 +56,8 @@ class CommonDialog extends StatelessWidget {
     final primaryBg = primary;
     final primaryFg = Colors.white;
 
-    // Destructive actions (discard, cancel) use an orange "caution" icon
-    // rather than red — red is reserved for the primary button itself.
     final iconColor = destructivePrimary ? StatusColors.orange : primary;
 
-    // A plain confirm (no custom body or input) is a compact action dialog.
     final isCompact = body == null && !showInput;
 
     return Dialog(
@@ -76,11 +82,7 @@ class CommonDialog extends StatelessWidget {
                       color: iconColor.withValues(alpha: 0.1),
                       shape: BoxShape.circle,
                     ),
-                    child: Icon(
-                      icon,
-                      size: 26,
-                      color: iconColor,
-                    ),
+                    child: Icon(icon, size: 26, color: iconColor),
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -118,11 +120,7 @@ class CommonDialog extends StatelessWidget {
                         color: iconColor.withValues(alpha: 0.1),
                         shape: BoxShape.circle,
                       ),
-                      child: Icon(
-                        icon,
-                        size: 22,
-                        color: iconColor,
-                      ),
+                      child: Icon(icon, size: 22, color: iconColor),
                     ),
                     const SizedBox(width: 14),
                   ],
@@ -175,11 +173,11 @@ class CommonDialog extends StatelessWidget {
                   ),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide.none,
+                    borderSide: AppTheme.restingBorderSide(isDark),
                   ),
                   enabledBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide.none,
+                    borderSide: AppTheme.restingBorderSide(isDark),
                   ),
                   focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
@@ -188,7 +186,7 @@ class CommonDialog extends StatelessWidget {
                 ),
               ),
             ],
-            const SizedBox(height: 20),
+            const SizedBox(height: 24),
             Row(
               children: [
                 if (secondaryLabel != null && onSecondary != null) ...[
@@ -248,6 +246,9 @@ class CommonDialog extends StatelessWidget {
     );
   }
 
+  /// Asks a yes or no question.
+  ///
+  /// Returns true or false, or null when the user taps outside the dialog.
   static Future<bool?> confirm(
     BuildContext context, {
     required String title,
@@ -274,6 +275,9 @@ class CommonDialog extends StatelessWidget {
     );
   }
 
+  /// Asks for one line of text.
+  ///
+  /// Returns the trimmed text, which can be empty, or null when cancelled.
   static Future<String?> prompt(
     BuildContext context, {
     required String title,

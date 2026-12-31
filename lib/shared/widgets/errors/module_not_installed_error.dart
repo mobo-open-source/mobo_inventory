@@ -1,6 +1,12 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 
+/// Full-page message that the [moduleName] module is missing on the Odoo
+/// server.
+///
+/// Use it when the missing module is known; `ModuleMissingError` works from an
+/// error text instead. [customMessage] replaces the main sentence. [onRetry]
+/// and [onContactSupport] each show a button when set.
 class ModuleNotInstalledError extends StatelessWidget {
   final String moduleName;
   final String? customMessage;
@@ -25,7 +31,6 @@ class ModuleNotInstalledError extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-
             TweenAnimationBuilder<double>(
               tween: Tween(begin: 0.0, end: 1.0),
               duration: const Duration(milliseconds: 600),
@@ -102,7 +107,7 @@ class ModuleNotInstalledError extends StatelessWidget {
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.05),
+                    color: Colors.black.withValues(alpha: 0.05),
                     blurRadius: 10,
                     offset: const Offset(0, 4),
                   ),
@@ -193,7 +198,7 @@ class ModuleNotInstalledError extends StatelessWidget {
             Text(
               'Need help? Contact your system administrator to install the required module.',
               style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurface.withOpacity(0.6),
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
                 fontStyle: FontStyle.italic,
               ),
               textAlign: TextAlign.center,

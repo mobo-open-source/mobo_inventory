@@ -1,6 +1,6 @@
 import '../../../core/utils/base64_utils.dart';
 
-/// Model representing an Odoo product product with inventory-specific data.
+/// A product with its stock quantities: a single variant or a template row.
 class InventoryProduct {
   final int id;
   final String name;
@@ -10,16 +10,31 @@ class InventoryProduct {
   final double qtyOnHand;
   final double qtyIncoming;
   final double qtyOutgoing;
+
+  /// The forecasted quantity (`virtual_available`), not the stock on hand.
   final double qtyAvailable;
+
+  /// On hand minus reserved (`free_qty`).
   final double freeQty;
   final double avgCost;
   final double totalValue;
 
-  /// Sales price (`lst_price`: the template's price plus any variant extra).
+  /// Sales price: a variant's `lst_price`, which includes its extras, or a
+  /// template's `list_price`.
   final double listPrice;
   final List? uomId;
   final List? categId;
   final String? imageSmall;
+
+  /// The `product.template` this row stands for; null for a single variant.
+  ///
+  /// The product list shows templates, as Odoo's Products menu does.
+  final int? templateId;
+
+  /// How many active variants a template row has.
+  ///
+  /// [id] is the first of them, or 0 when there is none (an archived template).
+  final int variantCount;
 
   InventoryProduct({
     required this.id,
@@ -38,8 +53,49 @@ class InventoryProduct {
     this.uomId,
     this.categId,
     this.imageSmall,
+    this.templateId,
+    this.variantCount = 1,
   });
 
+  /// Reads a `product.template` row.
+  ///
+  /// [freeQty] is summed from its variants, as `free_qty` is not a template
+  /// field.
+  factory InventoryProduct.fromTemplateJson(
+    Map<String, dynamic> json, {
+    double freeQty = 0,
+  }) {
+    final variant = json['product_variant_id'];
+    final p = InventoryProduct.fromJson({
+      ...json,
+      'id': variant is List && variant.isNotEmpty ? variant.first : 0,
+      'free_qty': freeQty,
+    });
+    return InventoryProduct(
+      id: p.id,
+      name: p.name,
+      displayname: p.displayname,
+      defaultCode: p.defaultCode,
+      barcode: p.barcode,
+      qtyOnHand: p.qtyOnHand,
+      qtyIncoming: p.qtyIncoming,
+      qtyOutgoing: p.qtyOutgoing,
+      qtyAvailable: p.qtyAvailable,
+      freeQty: p.freeQty,
+      avgCost: p.avgCost,
+      totalValue: p.totalValue,
+      listPrice: p.listPrice,
+      uomId: p.uomId,
+      categId: p.categId,
+      imageSmall: p.imageSmall,
+      templateId: json['id'] is int ? json['id'] as int : null,
+      variantCount: (json['product_variant_count'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  /// Reads a `product.product` row; any empty field may be `false`.
+  ///
+  /// Without a `total_value`, the value is the on-hand quantity times the cost.
   factory InventoryProduct.fromJson(Map<String, dynamic> json) {
     String? safeString(dynamic value) {
       if (value == null || value == false) return null;
@@ -118,4 +174,14 @@ class InventoryProduct {
 
   String get uomName =>
       uomId != null && uomId!.length > 1 ? uomId![1].toString() : 'Units';
+
+  /// An id that is unique within a list; [id] is 0 for every archived template.
+  int get listId => templateId ?? id;
+
+  /// Whether an action on this row can go straight to [id].
+  ///
+  /// True for a variant, or a template with exactly one active variant.
+  /// Otherwise the user picks one.
+  bool get hasSingleVariant =>
+      templateId == null || (variantCount == 1 && id != 0);
 }

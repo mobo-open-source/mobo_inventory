@@ -3,7 +3,7 @@ import 'package:hugeicons/hugeicons.dart';
 import '../../../core/services/odoo_session_manager.dart';
 import '../../../core/theme/app_theme.dart';
 
-/// Screen displaying the historical sales orders for a specific product.
+/// Shows a product's latest sale order lines.
 class ProductSalesHistoryScreen extends StatefulWidget {
   final int productId;
   final String productName;
@@ -19,6 +19,7 @@ class ProductSalesHistoryScreen extends StatefulWidget {
       _ProductSalesHistoryScreenState();
 }
 
+/// Loads the order lines and holds them.
 class _ProductSalesHistoryScreenState extends State<ProductSalesHistoryScreen> {
   bool _loading = true;
   String? _error;
@@ -30,6 +31,7 @@ class _ProductSalesHistoryScreenState extends State<ProductSalesHistoryScreen> {
     _loadSalesHistory();
   }
 
+  /// Fetches the last 100 order lines of the product.
   Future<void> _loadSalesHistory() async {
     setState(() {
       _loading = true;
@@ -102,8 +104,8 @@ class _ProductSalesHistoryScreenState extends State<ProductSalesHistoryScreen> {
     }
   }
 
+  /// The badge colour of a state. A confirmed order (`sale`) counts as done.
   Color _getStateColor(String? state, bool isDark) {
-    // A confirmed sale order ('sale') reads as complete, like 'done'.
     return StatusColors.forState(state == 'sale' ? 'done' : state);
   }
 
@@ -237,9 +239,7 @@ class _ProductSalesHistoryScreenState extends State<ProductSalesHistoryScreen> {
                           style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.bold,
-                            color: isDark
-                                ? Colors.white
-                                : AppTheme.primaryColor,
+                            color: AppTheme.primaryColor,
                           ),
                         ),
                       ),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 
+/// Settings row showing one value out of a list of Odoo options.
 class OdooDropdownTile extends StatelessWidget {
   final String title;
   final String subtitle;
@@ -8,10 +9,16 @@ class OdooDropdownTile extends StatelessWidget {
   final String? selectedValue;
   final List<Map<String, dynamic>> options;
   final bool isLoading;
-  final Function(String?) onChanged;
+  final Function(String?)? onChanged;
   final String displayKey;
   final String valueKey;
   final DateTime? lastUpdated;
+
+  /// Shows the selected value as plain text instead of a dropdown. Defaults to
+  /// true: language and timezone come from the Odoo user and are not editable
+  /// from the app, so [onChanged] is only used when this is explicitly set to
+  /// false.
+  final bool isReadOnly;
 
   const OdooDropdownTile({
     super.key,
@@ -21,12 +28,14 @@ class OdooDropdownTile extends StatelessWidget {
     required this.selectedValue,
     required this.options,
     required this.isLoading,
-    required this.onChanged,
+    this.onChanged,
     required this.displayKey,
     required this.valueKey,
     this.lastUpdated,
+    this.isReadOnly = true,
   });
 
+  /// Returns how long ago [dt] was, or its date after a day.
   String _formatLastUpdated(DateTime? dt) {
     if (dt == null) return '';
     final now = DateTime.now();
@@ -50,6 +59,17 @@ class OdooDropdownTile extends StatelessWidget {
             {valueKey: selectedValue, displayKey: selectedValue},
             ...options,
           ];
+
+    final currentOption = effectiveOptions.firstWhere(
+      (option) => option[valueKey] == selectedValue,
+      orElse: () => {valueKey: selectedValue, displayKey: selectedValue},
+    );
+    final String selectedDisplayText =
+        (currentOption[displayKey] ??
+                currentOption[valueKey] ??
+                selectedValue ??
+                '')
+            .toString();
 
     return ListTile(
       leading: Icon(
@@ -98,6 +118,22 @@ class OdooDropdownTile extends StatelessWidget {
                   width: 20,
                   height: 20,
                   child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            )
+          : isReadOnly
+          ? ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: MediaQuery.of(context).size.width * .38,
+              ),
+              child: Text(
+                selectedDisplayText,
+                overflow: TextOverflow.ellipsis,
+                maxLines: 1,
+                textAlign: TextAlign.end,
+                style: TextStyle(
+                  fontSize: 14,
+                  color: isDark ? Colors.white : Colors.black87,
                 ),
               ),
             )

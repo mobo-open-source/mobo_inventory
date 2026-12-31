@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+/// A small bold quantity label.
 class LocationQtyBadge extends StatelessWidget {
   final String label;
   final Color color;

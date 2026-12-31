@@ -181,6 +181,7 @@ class FakeOdoo {
 
     if (method == 'write') return true;
     if (method == 'create') return 900;
+    if (method == 'action_archive' || method == 'action_unarchive') return true;
 
     throw UnimplementedError('$model.$method');
   }

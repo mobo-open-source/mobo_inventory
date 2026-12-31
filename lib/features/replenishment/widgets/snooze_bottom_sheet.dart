@@ -2,15 +2,21 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../shared/widgets/forms/mobo_date_picker.dart';
 
+/// The choice made in [SnoozeBottomSheet].
 class SnoozeResult {
+  /// Odoo's `predefined_date` value: `day`, `week`, `month` or `custom`.
   final String predefinedDate;
+
+  /// The picked date, set only for `custom`.
   final DateTime? customDate;
   SnoozeResult({required this.predefinedDate, this.customDate});
 }
 
+/// Bottom sheet for choosing how long to snooze an orderpoint.
 class SnoozeBottomSheet extends StatelessWidget {
   const SnoozeBottomSheet({super.key});
 
+  /// Opens the sheet. Returns null when it is dismissed.
   static Future<SnoozeResult?> show(BuildContext context) async {
     return showModalBottomSheet<SnoozeResult>(
       context: context,
@@ -34,15 +40,13 @@ class SnoozeBottomSheet extends StatelessWidget {
           top: Radius.circular(AppRadius.lg),
         ),
       ),
-      // The options' ripples paint on the nearest Material; without this one
-      // that is the route's, underneath this container's colour, so they
-      // were hidden.
+      // The options' ripples paint on the nearest Material, which must sit
+      // above this container's colour for them to show.
       child: Material(
         type: MaterialType.transparency,
         child: SafeArea(
           top: false,
-          // Scrolls when the options don't fit (a phone in landscape); sized
-          // to its content otherwise.
+          // Scrolls when the options do not fit, as in landscape.
           child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -123,7 +127,7 @@ class SnoozeBottomSheet extends StatelessWidget {
         width: 36,
         height: 36,
         decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.primary.withOpacity(0.12),
+          color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.12),
           borderRadius: BorderRadius.circular(10),
         ),
         child: Icon(
@@ -162,9 +166,8 @@ class SnoozeBottomSheet extends StatelessWidget {
         final picked = await MoboDatePicker.show(
           context: context,
           initialDate: tomorrow,
-          // Tomorrow at the earliest: Odoo's "Not Snoozed" filter is
-          // `snoozed_until <= today`, so a snooze until today would leave
-          // the orderpoint on the list and look like it did nothing.
+          // Tomorrow at the earliest: Odoo's Not Snoozed filter is
+          // `snoozed_until <= today`, so today would snooze nothing.
           firstDate: tomorrow,
           lastDate: now.add(const Duration(days: 365 * 2)),
         );

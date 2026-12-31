@@ -2,35 +2,28 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../../core/services/device_user_agent.dart';
+
 /// Drives Odoo's two-factor login over plain HTTP instead of an embedded
 /// browser.
 ///
-/// The web client's 2FA login is three ordinary form requests, so there is no
-/// need to render the login pages to complete it:
+/// The login is three ordinary form requests:
 ///
-///  1. `GET /web/login?db=<db>` — starts a session (Odoo bounces once to set
-///     the `session_id` cookie for the requested database) and carries the
-///     CSRF token in a hidden field.
-///  2. `POST /web/login` — on a correct password for a user with 2FA on,
-///     Odoo stores a *partial* session (`pre_uid`, not yet authenticated) and
-///     answers `303 /web/login/totp`.
-///  3. `POST /web/login/totp` — on a correct code, `Session.finalize` turns
-///     the partial session into a real one, rotates the session id and
-///     answers `303 /web` (or `/odoo` on 18+). The rotated id arrives in that
-///     response's `Set-Cookie`, and is the session this app then uses.
+/// 1. `GET /web/login?db=<db>` starts a session (Odoo redirects once to set the
+///    `session_id` cookie for that database) and carries the CSRF token.
+/// 2. `POST /web/login` with a correct password gives a *partial* session
+///    (`pre_uid`, not signed in yet) and answers `303 /web/login/totp`.
+/// 3. `POST /web/login/totp` with a correct code completes the session, rotates
+///    its id and answers `303 /web` (`/odoo` from version 18). The new id in
+///    that response's `Set-Cookie` is the session the app uses.
 ///
-/// All of this was checked against the real controllers and templates on
-/// Odoo 16 through 19 (`addons/web/controllers/home.py`,
-/// `addons/auth_totp/controllers/home.py`, `addons/auth_totp/views/
-/// templates.xml`); the routes, form field names and redirect targets are
-/// identical on all four, and every MFA variant (`auth_totp`,
-/// `auth_totp_mail`, `auth_totp_mail_enforce`) posts to `/web/login/totp`.
+/// The routes, field names and redirect targets are the same on Odoo 16 to 19,
+/// and every MFA variant (`auth_totp`, `auth_totp_mail`,
+/// `auth_totp_mail_enforce`) posts to `/web/login/totp`.
 ///
-/// Steps 1 and 2 do not need the user's code, so they run while the OTP
-/// screen is still being read — by the time a code is typed, only step 3 is
-/// left. Anything this client does not recognise raises
-/// [TotpHandshakeUnsupported] so the caller can fall back to the WebView,
-/// which can drive whatever the server actually serves.
+/// Steps 1 and 2 need no code, so they run while the user is still typing it.
+/// Anything unexpected throws [TotpHandshakeUnsupported], so the caller can
+/// fall back to the WebView.
 class OdooTotpHttpClient {
   OdooTotpHttpClient({
     required String serverUrl,
@@ -47,23 +40,15 @@ class OdooTotpHttpClient {
   final Uri _base;
   final HttpClient _client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 15)
-    // Keeps the connection open between the handshake and the code
-    // submission, so submitting a code costs one round trip and no new TLS
-    // negotiation.
-    ..idleTimeout = const Duration(seconds: 60)
-    // Self-signed certificates are accepted for the same reason the rest of
-    // this app accepts them (the database lookup in `login_provider.dart`,
-    // and the WebView's own `ServerTrustAuthResponseAction.PROCEED`):
-    // on-premise Odoo servers are routinely deployed behind one, and
-    // refusing here would push every such server onto the slow fallback.
-    ..badCertificateCallback = (cert, host, port) => true;
+    // Keeps the connection open between the handshake and the code, so
+    // submitting a code costs one round trip and no new TLS negotiation.
+    ..idleTimeout = const Duration(seconds: 60);
 
-  /// The cookie jar for this flow only. It is deliberately *not* shared with
-  /// the rest of the app, and deliberately never seeded from the system
-  /// cookie store: a `td_id` ("don't ask again on this device") cookie that
-  /// Odoo already trusts would let `GET /web/login/totp` finalize a session
-  /// without a code, which would turn a device Odoo remembers into a
-  /// verification this screen never actually performed.
+  /// Cookies of this login only.
+  ///
+  /// Never share this jar or seed it from the system cookie store: with a
+  /// `td_id` cookie ("don't ask again on this device") Odoo finalizes the
+  /// session on `GET /web/login/totp` without asking for a code.
   final Map<String, String> _cookies = {};
 
   String? _csrfToken;
@@ -80,12 +65,11 @@ class OdooTotpHttpClient {
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 
-  /// Runs steps 1 and 2 — everything that can be done before the user has
-  /// typed a code.
+  /// Runs steps 1 and 2: everything that can be done before a code is typed.
   ///
-  /// Throws [TotpHandshakeUnsupported] when the server's login flow is not
-  /// the standard Odoo one, and the usual [SocketException] /
-  /// [HandshakeException] / [TimeoutException] when it cannot be reached.
+  /// Throws [TotpHandshakeUnsupported] when the login flow is not the standard
+  /// Odoo one, and [SocketException], [HandshakeException] or
+  /// [TimeoutException] when the server cannot be reached.
   Future<TotpHandshake> begin({
     required String login,
     required String password,
@@ -96,9 +80,8 @@ class OdooTotpHttpClient {
     );
 
     if (_isDatabaseManagerUrl(loginPage.uri)) {
-      // The database this app was given isn't one this server will serve
-      // without a manual pick. Not something to answer blind with the user's
-      // password.
+      // The server will not use the given database. Do not send it the password
+      // blind.
       throw const TotpHandshakeUnsupported(
         'the server asked for a database to be selected',
       );
@@ -139,9 +122,8 @@ class OdooTotpHttpClient {
         return const TotpHandshake._(TotpHandshakeOutcome.codeRequired);
       }
 
-      // The account no longer needs a code at all — 2FA was turned off
-      // between the failed RPC login and this screen — and the password
-      // alone signed it in.
+      // Two-factor was turned off since the RPC login, and the password alone
+      // signed the account in.
       final sessionId = _cookies[_sessionCookie];
       if (_isAuthenticatedLanding(target) &&
           sessionId != null &&
@@ -152,9 +134,7 @@ class OdooTotpHttpClient {
         );
       }
 
-      // Anything else is a hand-off this client does not drive: an SSO
-      // authorize endpoint, a custom post-login route. It goes to the
-      // WebView rather than being guessed at.
+      // Any other target (SSO, a custom route) is left to the WebView.
       throw TotpHandshakeUnsupported(
         'the login posted through to ${target.path}',
       );
@@ -171,9 +151,8 @@ class OdooTotpHttpClient {
         }
       }
 
-      // Odoo re-renders the login form with the reason in an alert instead of
-      // redirecting: a changed password, a disabled account, or the login
-      // rate limiter.
+      // Odoo renders the login form again with its reason: a changed password,
+      // a disabled account or the rate limiter.
       final error = _extractAlert(posted.body);
       if (error != null) {
         return TotpHandshake._(
@@ -202,10 +181,8 @@ class OdooTotpHttpClient {
     var response = await _postCode(totpUrl, csrfToken, code);
 
     if (response.statusCode == HttpStatus.badRequest) {
-      // Odoo answers 400 "Session expired (invalid CSRF token)" when the
-      // token no longer matches the session id. Re-read the token off the
-      // form and resend — the same code is still good for the rest of its
-      // 30-second window, so the user does not have to type a new one.
+      // Odoo answers 400 when the CSRF token no longer matches the session.
+      // Resend with a fresh token: the code is still good for its window.
       final refreshed = await _refreshCsrfToken(totpUrl);
       if (refreshed == null) return const TotpSubmission.handshakeExpired();
       _csrfToken = refreshed;
@@ -215,9 +192,8 @@ class OdooTotpHttpClient {
     if (response.isRedirect) {
       final target = response.location!;
 
-      // Back to the login form means the partial session is gone (expired,
-      // or cleared server-side), not that the code was wrong. Bounced back to
-      // the challenge itself means the code was refused.
+      // The login form means the partial session is gone; the challenge itself
+      // means the code was refused.
       if (_isLoginUrl(target)) return const TotpSubmission.handshakeExpired();
       if (_isTotpUrl(target)) {
         return const TotpSubmission.codeRejected(
@@ -235,8 +211,7 @@ class OdooTotpHttpClient {
     }
 
     if (response.statusCode == 200) {
-      // The form comes back rendered with the reason — a wrong code, a
-      // malformed one, or `auth_totp`'s rate limiter after repeated tries.
+      // The form comes back with the reason: a wrong code or the rate limiter.
       if (_isTotpForm(response.body)) {
         return TotpSubmission.codeRejected(
           _extractAlert(response.body) ??
@@ -258,6 +233,7 @@ class OdooTotpHttpClient {
     _client.close(force: true);
   }
 
+  /// Posts [code] to the two-factor form.
   Future<_RawResponse> _postCode(Uri totpUrl, String csrfToken, String code) {
     return _send(
       'POST',
@@ -265,9 +241,8 @@ class OdooTotpHttpClient {
       form: {
         'csrf_token': csrfToken,
         'totp_token': code,
-        // `remember` is deliberately left out. Setting it would have Odoo
-        // issue a trusted-device cookie, and this app has no browser to keep
-        // one in — it would only weaken the next sign-in on this server.
+        // `remember` is left out on purpose: the trusted-device cookie it asks
+        // for would only weaken the next sign-in.
       },
     );
   }
@@ -276,19 +251,14 @@ class OdooTotpHttpClient {
   /// partial session behind it is gone.
   Future<String?> _refreshCsrfToken(Uri totpUrl) async {
     final response = await _send('GET', totpUrl);
-    // No `td_id` is ever sent (see [_cookies]), so this GET cannot finalize
-    // the session on a device Odoo happens to trust — it can only re-render
-    // the form or bounce back to the login page.
+    // No `td_id` is ever sent (see [_cookies]), so this GET cannot finalize the
+    // session.
     if (response.isRedirect || response.statusCode != 200) return null;
     return _extractCsrfToken(response.body);
   }
 
-  // ---------------------------------------------------------------------
-  // HTTP plumbing
-  // ---------------------------------------------------------------------
-
-  /// Sends one request and reads the response without following redirects —
-  /// which redirect Odoo answers with *is* the result at each step.
+  /// Sends one request without following redirects: which redirect Odoo answers
+  /// with is the result of each step.
   Future<_RawResponse> _send(
     String method,
     Uri url, {
@@ -340,9 +310,10 @@ class OdooTotpHttpClient {
     return _RawResponse(statusCode: response.statusCode, uri: url, body: body);
   }
 
-  /// Like [_send], but chases redirects as a browser would. Used for the
-  /// opening `GET /web/login?db=…`, which Odoo answers with a bounce to the
-  /// same URL once it has attached the session cookie for that database.
+  /// Like [_send], but follows redirects as a browser would.
+  ///
+  /// Used for the opening `GET /web/login?db=…`, which Odoo redirects to the
+  /// same URL once it has set the session cookie for that database.
   Future<_RawResponse> _follow(
     String method,
     Uri url, {
@@ -359,6 +330,8 @@ class OdooTotpHttpClient {
     return response;
   }
 
+  /// Returns the rebased `Location` of [response], or null when it is not a
+  /// redirect.
   Uri? _redirectTarget(HttpClientResponse response, Uri from) {
     const redirects = {
       HttpStatus.movedPermanently,
@@ -373,10 +346,11 @@ class OdooTotpHttpClient {
     return _rebase(from.resolve(location));
   }
 
-  /// Parsed by hand rather than through [HttpClientResponse.cookies], whose
-  /// parser rejects attribute spellings that proxies in front of Odoo do
-  /// emit — and a throw there would lose the session cookie sitting in the
-  /// same response.
+  /// Stores the cookies [response] sets.
+  ///
+  /// Parsed by hand because [HttpClientResponse.cookies] rejects attribute
+  /// spellings some proxies emit, and that error would lose the session cookie
+  /// in the same response.
   void _absorbCookies(HttpClientResponse response) {
     final headers = response.headers[HttpHeaders.setCookieHeader];
     if (headers == null) return;
@@ -387,9 +361,8 @@ class OdooTotpHttpClient {
       if (separator <= 0) continue;
 
       final name = pair.substring(0, separator).trim();
-      // Never kept: a trusted-device cookie in this jar would be offered back
-      // to `/web/login/totp` and could skip the very check this screen
-      // exists to perform.
+      // Never kept: with a trusted-device cookie `/web/login/totp` could skip
+      // the code.
       if (name == _trustedDeviceCookie) continue;
 
       var value = pair.substring(separator + 1).trim();
@@ -415,6 +388,7 @@ class OdooTotpHttpClient {
       )
       .join('&');
 
+  /// Builds the URL of [path] on this server, with [query] when given.
   Uri _url(String path, [Map<String, String>? query]) {
     final url = _base.replace(path: _path(path));
     return query == null || query.isEmpty
@@ -422,22 +396,20 @@ class OdooTotpHttpClient {
         : url.replace(queryParameters: query);
   }
 
-  /// Keeps every hop on the origin the user actually signed in to, rather
-  /// than on whatever host the redirect names.
+  /// Keeps every hop on the address the user signed in to, taking only the path
+  /// and query from the redirect.
   ///
-  /// Odoo behind a reverse proxy routinely emits a `Location` pointing at its
-  /// own internal hostname or at `http://` where the user reached it over
-  /// `https://`. Following that verbatim would send the next request — and
-  /// the session cookie with it — somewhere unreachable, and would leave this
-  /// app holding a session issued for a host its RPC client never talks to.
-  /// Only the path and query are taken from the redirect.
+  /// Odoo behind a reverse proxy often redirects to its internal host name, or
+  /// to `http://` where the user came over `https://`. Following that would
+  /// send the session cookie elsewhere and leave the app with a session for a
+  /// host its RPC client never uses.
   Uri _rebase(Uri resolved) => _base.replace(
     path: _path(resolved.path),
     query: resolved.hasQuery ? resolved.query : null,
   );
 
-  /// Re-applies the base URL's path prefix for deployments served under a
-  /// sub-path, where Odoo still emits root-relative redirects.
+  /// Re-applies the server's path prefix, since Odoo served under a sub-path
+  /// still sends root-relative redirects.
   String _path(String path) {
     final prefix = _base.path;
     if (prefix.isEmpty || prefix == '/') return path;
@@ -454,14 +426,11 @@ class OdooTotpHttpClient {
       url.path.contains('/web/database/selector') ||
       url.path.contains('/web/database/manager');
 
-  /// The three places `_get_login_redirect_url` sends a fully authenticated
-  /// user when no explicit redirect was asked for: the web client on 16/17,
-  /// on 18/19, and the portal landing page for a non-internal user.
+  /// Whether [url] is where Odoo sends a fully signed-in user: the web client
+  /// (`/web`, `/odoo` from version 18) or the portal landing page.
   ///
-  /// Checked as an allowlist rather than as "anything that isn't the login
-  /// page", so a hand-off this client does not understand — an SSO
-  /// authorize endpoint, a custom post-login route — goes to the WebView
-  /// instead of being mistaken for a completed sign-in.
+  /// An allowlist on purpose: an SSO step or a custom route must go to the
+  /// WebView, not be taken for a completed sign-in.
   bool _isAuthenticatedLanding(Uri url) {
     final path = url.path;
     return path == '/web' ||
@@ -473,8 +442,10 @@ class OdooTotpHttpClient {
         _path('/odoo') == path;
   }
 
-  /// The server URL as typed can carry a path prefix (Odoo behind a reverse
-  /// proxy on a sub-path), which is kept and re-applied by [_path].
+  /// Parses the typed server URL, adding `https://` when it has no scheme.
+  ///
+  /// A path prefix (Odoo behind a proxy on a sub-path) is kept and re-applied
+  /// by [_path].
   static Uri _parseBase(String serverUrl) {
     var url = serverUrl.trim();
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
@@ -485,10 +456,6 @@ class OdooTotpHttpClient {
     }
     return Uri.parse(url);
   }
-
-  // ---------------------------------------------------------------------
-  // Response parsing
-  // ---------------------------------------------------------------------
 
   static final RegExp _csrfFieldPattern = RegExp(
     r'''name=["']csrf_token["'][^>]*?value=["']([^"']+)["']''',
@@ -518,16 +485,14 @@ class OdooTotpHttpClient {
 
   static bool _isTotpForm(String html) => html.contains('name="totp_token"');
 
-  /// Pulls the message out of Odoo's `alert-danger` block and flattens it to
-  /// one line, so the server's own wording is what the user reads.
+  /// Returns the text of Odoo's `alert-danger` block on one line, or null.
   static String? _extractAlert(String html) {
     final match = _alertPattern.firstMatch(html);
     if (match == null) return null;
 
-    final text = _unescapeHtml(match.group(2) ?? '')
-        .replaceAll(_tagPattern, ' ')
-        .replaceAll(_whitespacePattern, ' ')
-        .trim();
+    final text = _unescapeHtml(
+      match.group(2) ?? '',
+    ).replaceAll(_tagPattern, ' ').replaceAll(_whitespacePattern, ' ').trim();
     return text.isEmpty ? null : text;
   }
 
@@ -541,29 +506,27 @@ class OdooTotpHttpClient {
       .replaceAll('&gt;', '>')
       .replaceAll('&amp;', '&');
 
-  // ---------------------------------------------------------------------
-
-  /// Asks Odoo what [sessionId] actually is, via `/web/session/get_session_info`.
+  /// Asks Odoo what [sessionId] really is, through
+  /// `/web/session/get_session_info`.
   ///
-  /// This is the only authoritative answer about a session: a cookie on its
-  /// own says nothing about whether the second factor was ever verified.
-  /// Returns null when the call fails or the server returns no result, which
-  /// callers must treat as "not authenticated".
+  /// Only this answer is authoritative: a cookie says nothing about whether the
+  /// second factor was verified. Returns null when the call fails or has no
+  /// result, which callers must treat as not signed in.
   static Future<Map<String, dynamic>?> fetchSessionInfo({
     required String serverUrl,
     required String sessionId,
     Duration timeout = const Duration(seconds: 20),
   }) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15)
-      ..badCertificateCallback = (cert, host, port) => true;
+      ..connectionTimeout = const Duration(seconds: 15);
     try {
       final request = await client.postUrl(
         _parseBase(serverUrl).resolve('web/session/get_session_info'),
       );
       request.headers
         ..set(HttpHeaders.cookieHeader, '$_sessionCookie=$sessionId')
-        ..set(HttpHeaders.contentTypeHeader, 'application/json');
+        ..set(HttpHeaders.contentTypeHeader, 'application/json')
+        ..set(HttpHeaders.userAgentHeader, DeviceUserAgent.value);
       request.write(
         jsonEncode({'jsonrpc': '2.0', 'method': 'call', 'params': {}}),
       );
@@ -585,10 +548,10 @@ class OdooTotpHttpClient {
   }
 }
 
-/// Signals that this server's login is not the standard Odoo
-/// password-then-TOTP form pair this client drives — a themed template with
-/// no CSRF field, an SSO hand-off, a redirect to another host. The caller
-/// falls back to the WebView, which can drive whatever is actually served.
+/// Thrown when the server's login is not the standard Odoo password and code
+/// forms: a themed template without a CSRF field, or an SSO step.
+///
+/// The caller falls back to the WebView, which can drive whatever is served.
 class TotpHandshakeUnsupported implements Exception {
   const TotpHandshakeUnsupported(this.reason);
 
@@ -603,14 +566,15 @@ enum TotpHandshakeOutcome {
   /// Odoo holds a partial session and is waiting for the six-digit code.
   codeRequired,
 
-  /// The server signed the user in outright — 2FA is no longer required for
-  /// this account. No code is needed.
+  /// The server signed the user in with the password alone: two-factor is no
+  /// longer required for this account.
   authenticated,
 
   /// The login/password pair was refused.
   credentialsRejected,
 }
 
+/// Result of [OdooTotpHttpClient.begin].
 class TotpHandshake {
   const TotpHandshake._(this.outcome, {this.sessionId, this.message});
 
@@ -637,6 +601,7 @@ enum TotpSubmitOutcome {
   handshakeExpired,
 }
 
+/// Result of submitting a code.
 class TotpSubmission {
   const TotpSubmission._(this.outcome, {this.sessionId, this.message});
 
@@ -658,6 +623,7 @@ class TotpSubmission {
   final String? message;
 }
 
+/// A response read without following its redirect.
 class _RawResponse {
   const _RawResponse({
     required this.statusCode,
@@ -668,8 +634,8 @@ class _RawResponse {
 
   final int statusCode;
 
-  /// The URL this response actually came from, which after [_follow] is the
-  /// end of the redirect chain rather than where it started.
+  /// The URL this response came from; after [_follow], the end of the redirect
+  /// chain.
   final Uri uri;
 
   /// The resolved `Location`, or null when this was not a redirect.

@@ -5,6 +5,7 @@ import 'package:shimmer/shimmer.dart';
 import '../../../core/theme/app_theme.dart';
 import '../models/recent_activity.dart';
 
+/// A Recent Activities section listing the transfers changed last.
 class RecentActivitiesList extends StatelessWidget {
   final List<RecentActivity> items;
   final bool isLoading;
@@ -172,8 +173,8 @@ class RecentActivitiesList extends StatelessWidget {
   Widget _shimmerList(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Shimmer.fromColors(
-      baseColor: isDark ? Colors.grey[800]! : Colors.grey[300]!,
-      highlightColor: isDark ? Colors.grey[700]! : Colors.grey[100]!,
+      baseColor: AppTheme.shimmerBase(isDark),
+      highlightColor: AppTheme.shimmerHighlight(isDark),
       child: Column(
         children: List.generate(4, (i) => i)
             .map(
@@ -191,6 +192,7 @@ class RecentActivitiesList extends StatelessWidget {
     );
   }
 
+  /// How long ago [dt] was, such as `5m ago`.
   String _formatAgo(DateTime dt) {
     final diff = DateTime.now().difference(dt);
     if (diff.inMinutes < 1) return 'just now';

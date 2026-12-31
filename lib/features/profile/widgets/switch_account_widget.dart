@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/services/session_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/services/odoo_session_manager.dart';
+import '../../../core/services/connectivity_service.dart';
 import '../../../core/services/biometric_context_service.dart';
 import '../../../core/services/inventory_access_service.dart';
 import '../../../core/utils/module_missing_dialog.dart';
@@ -20,6 +21,8 @@ import '../../login/pages/login_layout.dart'
 import '../../login/pages/totp_page.dart';
 import '../../../shared/widgets/odoo_avatar.dart';
 
+/// An expandable tile that lists the other saved accounts and lets the user
+/// switch to, remove or add one.
 class SwitchAccountWidget extends StatelessWidget {
   const SwitchAccountWidget({super.key});
 
@@ -38,15 +41,18 @@ class SwitchAccountWidget extends StatelessWidget {
         final accountCount = otherAccounts.length;
 
         return ExpansionTile(
-          // ExpansionTile otherwise falls back to a Border with top/bottom
-          // sides in theme.dividerColor once expanded, which reads as a dark
-          // line cutting between the header and the account list.
+          // Without a shape, an expanded ExpansionTile draws divider lines.
           shape: const Border(),
           collapsedShape: const Border(),
+          iconColor: AppTheme.primaryColor,
+          collapsedIconColor: iconColor,
           leading: Icon(HugeIcons.strokeRoundedUserSwitch, color: iconColor),
-          title: const Text(
+          title: Text(
             'Switch Accounts',
-            style: TextStyle(fontWeight: FontWeight.w500),
+            style: TextStyle(
+              color: isDark ? Colors.white : Colors.black87,
+              fontWeight: FontWeight.w500,
+            ),
           ),
           subtitle: Text(
             accountCount > 0
@@ -73,6 +79,7 @@ class SwitchAccountWidget extends StatelessWidget {
     );
   }
 
+  /// Whether [account] is the signed-in user on the same server and database.
   bool _isCurrentAccount(
     Map<String, dynamic> account,
     SessionService sessionService,
@@ -96,7 +103,7 @@ class SwitchAccountWidget extends StatelessWidget {
             width: 60,
             height: 60,
             decoration: BoxDecoration(
-              color: Theme.of(context).primaryColor.withOpacity(0.1),
+              color: Theme.of(context).primaryColor.withValues(alpha: 0.1),
               shape: BoxShape.circle,
             ),
             child: Icon(
@@ -284,6 +291,12 @@ class SwitchAccountWidget extends StatelessWidget {
     );
   }
 
+  /// Switches to [account], or opens the login screen when it has to sign in
+  /// again.
+  ///
+  /// A progress dialog is shown meanwhile. When the switch fails the user stays
+  /// on the current account and is told why, or is sent to the two-factor or
+  /// login page to complete the sign-in.
   Future<void> _switchAccount(
     BuildContext context,
     Map<String, dynamic> account,
@@ -335,20 +348,35 @@ class SwitchAccountWidget extends StatelessWidget {
     );
 
     try {
-      await _performDirectAccountSwitch(context, account, sessionService);
+      // An ended session fails this switch only: the current account stays
+      // signed in.
+      await OdooSessionManager.withoutEndingSession(
+        () => _performDirectAccountSwitch(context, account, sessionService),
+      );
+    } on SessionEndedException {
+      if (context.mounted) {
+        Navigator.pop(context);
+        // The session was ended on the server, so the user has to sign in
+        // again. The saved password must not be used silently.
+        context.pushNamed(
+          AppRoutes.login,
+          extra: {
+            'url': account['serverUrl'] ?? '',
+            'database': account['database'] ?? '',
+            'prefilledUsername': account['username'] ?? account['userName'],
+          },
+        );
+        CustomSnackbar.showError(context, SessionEndedException.userMessage);
+      }
     } on DatabaseExpiredException {
       if (context.mounted) {
         Navigator.pop(context);
-        // The switch was rolled back, so the user stays on the account they
-        // were already using.
         await DatabaseExpiry.showExpiredDialog(context);
       }
     } on InventoryModuleMissingException {
       if (context.mounted) {
         Navigator.pop(context);
-        // 'OK', not 'Back to Login': the switch was rolled back, so the user
-        // stays signed in on the account they were already using — there is
-        // no login screen for this button to send them to.
+        // 'OK' because the user stays signed in to the current account.
         await showModuleMissingDialog(context, actionLabel: 'OK');
       }
     } on InventoryAccessDeniedException catch (e) {
@@ -363,7 +391,7 @@ class SwitchAccountWidget extends StatelessWidget {
         final errorMsg = e.toString().toLowerCase();
         if (errorMsg.contains('two-factor') ||
             errorMsg.contains('totp') ||
-            errorMsg.contains('2fa') || // Added 2fa check for parity
+            errorMsg.contains('2fa') ||
             errorMsg.contains('token_expired') ||
             (errorMsg.contains('null') && errorMsg.contains('subtype'))) {
           final username =
@@ -376,19 +404,12 @@ class SwitchAccountWidget extends StatelessWidget {
             protocol = 'http://';
           }
 
-          // From secure storage, not the account map (which never holds
-          // one): the 2FA page signs in with the password first, and an
-          // empty one is refused before a code is ever asked for.
-          final password =
-              await sessionService.retrievePasswordWithMultiplePatterns(
-                account,
-              ) ??
-              '';
+          // The account map never holds the password, and the 2FA page needs it
+          // before it can ask for a code.
+          final password = await sessionService.retrievePassword(account) ?? '';
           if (!context.mounted) return;
 
-          // TotpPage resets providers and navigates into the app itself once
-          // the code is verified, replacing the whole stack, so there is
-          // nothing left to do here on success.
+          // TotpPage opens the app itself once the code is verified.
           await Navigator.push<bool>(
             context,
             MaterialPageRoute(
@@ -451,6 +472,7 @@ class SwitchAccountWidget extends StatelessWidget {
     );
   }
 
+  /// The account's saved photo, else the one on its server, else its initials.
   Widget _buildAvatarImage(
     String? serverUrl,
     dynamic userId,
@@ -502,6 +524,14 @@ class SwitchAccountWidget extends StatelessWidget {
     );
   }
 
+  /// Signs in to [account] and opens the app with it.
+  ///
+  /// The new session is held in memory until its database, the Inventory module
+  /// and the user's access have been checked. Any failure restores the previous
+  /// account and rethrows.
+  ///
+  /// A saved session is reused. Only an account without one signs in with its
+  /// stored password.
   Future<void> _performDirectAccountSwitch(
     BuildContext context,
     Map<String, dynamic> account,
@@ -510,29 +540,20 @@ class SwitchAccountWidget extends StatelessWidget {
     final biometricContext = BiometricContextService();
     biometricContext.startAccountOperation('account_switch');
 
-    // Captured before any switch attempt so a failure below can restore
-    // exactly the account that was active, rather than leaving a
-    // half-switched session as the current one.
     final previousSession = sessionService.currentSession;
 
-    // The account being switched to is held in memory only until it has
-    // passed the checks below, so one this app refuses is never written to
-    // the device in place of the account the user is still signed in to.
     OdooSessionManager.beginProvisionalSession();
 
-    // An expired database is refused before anything else: none of it is
-    // usable, whatever modules or access rights it has. Module is checked
-    // next: a server missing Inventory is always reported as that, rather
-    // than blamed on the user's own access rights. Portal access is only
-    // checked once the module is confirmed present.
+    // The order decides which reason the user sees: an expired database, then a
+    // missing Inventory module, then a portal user.
     Future<void> enforceAccessOrThrow() async {
       if (await DatabaseExpiry.isCurrentSessionExpired()) {
         await OdooSessionManager.discardProvisionalSession(previousSession);
         throw const DatabaseExpiredException();
       }
       final accessService = InventoryAccessService();
-      final inventoryInstalled =
-          await accessService.isInventoryModuleInstalled();
+      final inventoryInstalled = await accessService
+          .isInventoryModuleInstalled();
       if (!inventoryInstalled) {
         await OdooSessionManager.discardProvisionalSession(previousSession);
         throw const InventoryModuleMissingException();
@@ -551,38 +572,23 @@ class SwitchAccountWidget extends StatelessWidget {
       final username =
           account['username']?.toString() ?? account['userName']?.toString();
 
-      // Read up front, not only for the password fallback below: the saved
-      // account map never holds a password (it lives in secure storage), so
-      // passing `account['password']` into the session-id restore handed the
-      // session an empty password — which then wiped the saved one and made
-      // the switched-to account unable to survive a restart or a re-auth.
-      final password = await sessionService
-          .retrievePasswordWithMultiplePatterns(account);
+      // The account map never holds the password. Restoring a session with an
+      // empty one would wipe the password in secure storage.
+      final password = await sessionService.retrievePassword(account);
 
-      if (account.containsKey('sessionId')) {
+      final savedSessionId = account['sessionId']?.toString() ?? '';
+      if (savedSessionId.isNotEmpty) {
+        var success = false;
         try {
-          final success = await OdooSessionManager.loginAndSaveSession(
+          success = await OdooSessionManager.loginAndSaveSession(
             serverUrl: account['serverUrl'],
             database: account['database'],
             userLogin: username ?? '',
             password: password ?? '',
-            sessionId: account['sessionId'],
+            sessionId: savedSessionId,
           );
-          if (success) {
-            await enforceAccessOrThrow();
-            if (context.mounted) {
-              Navigator.pop(context);
-              // Providers are reset by AccountChangeListener the moment the
-              // switched-to account is committed.
-              context.goNamed(AppRoutes.app);
-              biometricContext.endAccountOperation('account_switch');
-            }
-            return;
-          }
         } catch (e) {
-          if (e is DatabaseExpiredException ||
-              e is InventoryModuleMissingException ||
-              e is InventoryAccessDeniedException) {
+          if (e is NoInternetException || e is ServerUnreachableException) {
             rethrow;
           }
           final errorMsg = e.toString().toLowerCase();
@@ -593,6 +599,18 @@ class SwitchAccountWidget extends StatelessWidget {
             rethrow;
           }
         }
+        // The session was ended on the server and must stay ended: the saved
+        // password is not used to open another.
+        if (!success) throw SessionEndedException();
+
+        await enforceAccessOrThrow();
+        if (context.mounted) {
+          Navigator.pop(context);
+          // AccountChangeListener resets the providers.
+          context.goNamed(AppRoutes.app);
+          biometricContext.endAccountOperation('account_switch');
+        }
+        return;
       }
 
       if (password == null || password.isEmpty) {
@@ -610,8 +628,7 @@ class SwitchAccountWidget extends StatelessWidget {
         await enforceAccessOrThrow();
         if (context.mounted) {
           Navigator.pop(context);
-          // Providers are reset by AccountChangeListener the moment the
-          // switched-to account is committed.
+          // AccountChangeListener resets the providers.
           context.goNamed(AppRoutes.app);
           biometricContext.endAccountOperation('account_switch');
         }
@@ -619,17 +636,14 @@ class SwitchAccountWidget extends StatelessWidget {
         throw Exception('Authentication failed');
       }
     } catch (e) {
-      // Covers every way out that isn't a completed switch — a refused
-      // password, an unreachable server, the 2FA hand-off — so the account
-      // the user is still signed in to is the one left active, and the
-      // half-finished attempt is never written to the device. A no-op if
-      // the session was already committed.
+      // Does nothing when the session was already committed.
       await OdooSessionManager.discardProvisionalSession(previousSession);
       biometricContext.endAccountOperation('account_switch');
       rethrow;
     }
   }
 
+  /// Turns the text of a failed switch into a message for the user.
   String _parseAccountSwitchError(String error) {
     final errorLower = error.toLowerCase();
 
@@ -715,63 +729,27 @@ class SwitchAccountWidget extends StatelessWidget {
     );
   }
 
+  /// Removes a saved account from the device once the user confirms.
   Future<void> _removeAccount(
     BuildContext context,
     Map<String, dynamic> account,
     SessionService sessionService,
   ) async {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    // final confirmed = await showDialog<bool>(
-    //   context: context,
-    //   builder: (ctx) => AlertDialog(
-    //     backgroundColor: isDark ? Colors.grey[900] : Colors.white,
-    //     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-    //     title: Text(
-    //       'Remove Account',
-    //       style: TextStyle(
-    //         fontWeight: FontWeight.w600,
-    //         color: isDark ? Colors.white : Colors.black87,
-    //       ),
-    //     ),
-    //     content: Text(
-    //       'Are you sure you want to remove ${account['userName']} from your saved accounts?',
-    //       style: TextStyle(color: isDark ? Colors.grey[300] : Colors.grey[700]),
-    //     ),
-    //     actions: [
-    //       TextButton(
-    //         onPressed: () => Navigator.pop(ctx, false),
-    //         child: Text(
-    //           'Cancel',
-    //           style: TextStyle(
-    //             color: isDark ? Colors.grey[400] : Colors.grey[600],
-    //           ),
-    //         ),
-    //       ),
-    //       ElevatedButton(
-    //         onPressed: () => Navigator.pop(ctx, true),
-    //         style: ElevatedButton.styleFrom(
-    //           backgroundColor: Colors.red[600],
-    //           foregroundColor: Colors.white,
-    //         ),
-    //         child: const Text('Remove'),
-    //       ),
-    //     ],
-    //   ),
-    // );
     final confirmed = await CommonDialog.confirm(
       context,
       title: 'Remove Account',
       message:
-      'Are you sure you want to remove ${account['userName']} from your saved accounts?',
+          'Are you sure you want to remove ${account['userName']} from your saved accounts?',
       confirmText: 'Remove',
       cancelText: 'Cancel',
-
     );
 
     if (confirmed == true) {
       final accountIndex = sessionService.storedAccounts.indexWhere(
-        (stored) => stored['userId'] == account['userId'],
+        (stored) =>
+            stored['userId'] == account['userId'] &&
+            stored['serverUrl'] == account['serverUrl'] &&
+            stored['database'] == account['database'],
       );
 
       if (accountIndex != -1) {
@@ -788,6 +766,7 @@ class SwitchAccountWidget extends StatelessWidget {
     }
   }
 
+  /// The user's initials, or a person icon when the name is unknown.
   Widget _buildDefaultAvatar(
     bool isCurrent,
     bool isDark, [
@@ -822,7 +801,7 @@ class SwitchAccountWidget extends StatelessWidget {
   }
 
   String _getUserInitials(String userName) {
-    final parts = userName.trim().split(' ');
+    final parts = userName.trim().split(RegExp(r'\s+'));
     if (parts.length >= 2) {
       return '${parts[0][0]}${parts[1][0]}'.toUpperCase();
     } else if (parts.isNotEmpty && parts[0].isNotEmpty) {

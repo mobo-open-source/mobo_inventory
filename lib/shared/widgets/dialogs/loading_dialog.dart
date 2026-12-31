@@ -2,13 +2,18 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 import '../loaders/loading_widget.dart';
 
+/// Blocking loading dialog over the whole app.
+///
+/// The user cannot dismiss it, so every [show] needs a [hide], also when the
+/// work fails.
 class LoadingDialog {
-  /// The loading dialogs showing, newest last, so [hide] closes one of them
-  /// rather than whatever route is on top — after a dialog was pushed above
-  /// the loader, or with no loader showing, that was the wrong one (even the
-  /// page itself).
+  /// The loading dialogs showing, newest last.
+  ///
+  /// [hide] closes one of these rather than whatever route is on top, which can
+  /// be another dialog or the page itself.
   static final List<Route<void>> _open = [];
 
+  /// Opens the dialog with an optional [message] under the animation.
   static void show(BuildContext context, {String? message}) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
@@ -16,7 +21,7 @@ class LoadingDialog {
     final route = DialogRoute<void>(
       context: context,
       barrierDismissible: false,
-      barrierColor: Colors.black.withOpacity(0.2),
+      barrierColor: Colors.black.withValues(alpha: 0.2),
       themes: InheritedTheme.capture(from: context, to: navigator.context),
       builder: (ctx) => PopScope(
         canPop: false,
@@ -67,6 +72,7 @@ class LoadingDialog {
     navigator.push(route).whenComplete(() => _open.remove(route));
   }
 
+  /// Closes the newest loading dialog; does nothing when none is showing.
   static void hide(BuildContext context) {
     while (_open.isNotEmpty) {
       final route = _open.removeLast();

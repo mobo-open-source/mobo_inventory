@@ -14,7 +14,10 @@ void main() {
 
     test('throws for invalid base64 string', () {
       const invalid = 'not-base64!!';
-      expect(() => decodeBase64ToBytes(invalid), throwsA(isA<FormatException>()));
+      expect(
+        () => decodeBase64ToBytes(invalid),
+        throwsA(isA<FormatException>()),
+      );
     });
   });
 
@@ -32,7 +35,10 @@ void main() {
         }),
         'aGVsbG8=',
       );
-      expect(odooBinaryToBase64({'content': 'aGVsbG8=', 'size': 5}), 'aGVsbG8=');
+      expect(
+        odooBinaryToBase64({'content': 'aGVsbG8=', 'size': 5}),
+        'aGVsbG8=',
+      );
     });
 
     test('returns empty string for false, null or anything else', () {

@@ -4,6 +4,7 @@ import '../../../core/services/access_rights_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../models/replenishment_orderpoint.dart';
 
+/// List tile for one reordering rule, with its Order, Automate and Snooze menu.
 class ReplenishmentListTile extends StatelessWidget {
   final ReplenishmentOrderpoint item;
   final bool isDark;
@@ -22,14 +23,18 @@ class ReplenishmentListTile extends StatelessWidget {
     this.onEdit,
   });
 
-  // Odoo's list shows "Order" only while there is something to order,
-  // "Automate" only for manual rules with something to order, and
-  // "Snooze" only for manual rules.
+  /// Whether there is something to order.
+  ///
+  /// As in Odoo, Order and Automate are offered only then.
   bool get _canOrder => item.toOrder > 0;
+
+  /// Whether the rule is manual; Automate and Snooze are offered only then.
   bool get _isManual => item.trigger != 'auto';
 
-  /// Every action — Order, Automate, Snooze, editing the values — writes the
-  /// orderpoint, so without write access the tile is read-only.
+  /// Whether to show the action menu.
+  ///
+  /// Every action writes the orderpoint, so the tile is read-only without write
+  /// access.
   bool _hasActions(bool canWrite) => canWrite && (_canOrder || _isManual);
 
   @override
@@ -57,7 +62,7 @@ class ReplenishmentListTile extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w600,
-                      color: isDark ? Colors.white : theme.primaryColor,
+                      color: theme.primaryColor,
                       letterSpacing: -0.1,
                     ),
                     maxLines: 1,
@@ -101,9 +106,8 @@ class ReplenishmentListTile extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Both rows share one three-column grid (left / centre /
-                  // right) so each metric sits directly above or below the
-                  // one in the same column.
+                  // Both rows share a three-column grid, so the metrics line
+                  // up.
                   Row(
                     children: [
                       Expanded(
@@ -166,8 +170,10 @@ class ReplenishmentListTile extends StatelessWidget {
     );
   }
 
-  /// A label over its value. [align] picks the column edge the text hugs
-  /// (start / center / end); [highlight] uses the brand colour for the value.
+  /// A label over its value.
+  ///
+  /// [align] is the column edge the text hugs; [highlight] shows the value in
+  /// the brand colour.
   Widget _metric(
     BuildContext context,
     bool isDark,
@@ -252,35 +258,6 @@ class ReplenishmentListTile extends StatelessWidget {
             child: Text('Snooze', style: TextStyle(color: itemTextColor)),
           ),
       ],
-    );
-  }
-
-  static String _date(DateTime d) =>
-      '${d.year}-${d.month.toString().padLeft(2, '0')}-'
-      '${d.day.toString().padLeft(2, '0')}';
-
-  Widget _badge(String label, Color color, IconData icon) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withOpacity(isDark ? 0.2 : 0.1),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12, color: color),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w500,
-              color: color,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

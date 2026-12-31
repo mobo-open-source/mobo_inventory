@@ -3,24 +3,13 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../../core/theme/app_theme.dart';
 
-/// The Mobo design tokens.
+/// The colours of the current theme, as named design tokens.
 ///
-/// Every widget in `shared/widgets/mobo/` reads its colours, radii, shadows,
-/// type and spacing from here, so none of them repeats a raw hex literal and
-/// a change lands everywhere at once.
-///
-/// Colours resolve per theme through [MoboColors.of], and the brand colour
-/// always comes from `Theme.of(context).primaryColor` rather than being
-/// hard-coded, so an app that re-brands gets it for free.
-///
-/// The values themselves come from the UI style guide via `AppTheme`,
-/// `StatusColors`, `AppRadius` and `AppShadows` in
-/// `lib/core/theme/app_theme.dart` — this file only names them for the
-/// `shared/widgets/mobo/` components.
-
-/// Resolved colour set for the current theme.
-///
-/// Read it with `context.mobo` rather than constructing one.
+/// Read it with `context.mobo` rather than constructing one. The widgets in
+/// `shared/widgets/mobo/` take every colour from here instead of repeating raw
+/// hex values. [primary] follows `Theme.of(context).primaryColor`, so a
+/// re-branded theme reaches all of them; most other values are [AppTheme]
+/// constants.
 class MoboColors {
   const MoboColors._({
     required this.primary,
@@ -73,6 +62,7 @@ class MoboColors {
 
   final bool isDark;
 
+  /// Resolves the palette for the light or dark theme around [context].
   static MoboColors of(BuildContext context) {
     final theme = Theme.of(context);
     final primary = theme.primaryColor;
@@ -110,13 +100,15 @@ class MoboColors {
   }
 }
 
+/// Gives every [BuildContext] a shortcut to the Mobo palette.
 extension MoboColorsContext on BuildContext {
   /// The resolved Mobo palette for this context's theme.
   MoboColors get mobo => MoboColors.of(this);
 }
 
-/// Semantic status colours — one per stage, with [grey] as the fallback for
-/// a status this app does not recognise.
+/// Semantic status colours, one per stage.
+///
+/// [grey] is the fallback for a status the app does not recognise.
 abstract final class MoboStatusColors {
   static const Color green = StatusColors.green;
   static const Color blue = StatusColors.blue;
@@ -126,6 +118,7 @@ abstract final class MoboStatusColors {
   static const Color grey = StatusColors.grey;
 }
 
+/// Corner radii of the Mobo components, mostly aliases of [AppRadius].
 abstract final class MoboRadius {
   static const double button = AppRadius.md;
   static const double card = AppRadius.md;
@@ -138,38 +131,58 @@ abstract final class MoboRadius {
   static const double checkbox = AppRadius.xs;
 }
 
-/// Depth comes from these alone — every Material in the system stays at
-/// `elevation: 0`.
+/// Box shadows of the Mobo components.
+///
+/// Cards and search bars get their depth from these and keep Material
+/// `elevation` at 0; only the overlay panels are elevated.
 abstract final class MoboShadows {
   /// List items and form cards.
   static const List<BoxShadow> card = AppShadows.card;
 
-  /// Kept as an alias of [card] — the guide has one card shadow (§3).
+  /// An alias of [card]; the design has a single card shadow.
   static const List<BoxShadow> soft = AppShadows.card;
 
   /// Pill and rounded search bars only.
   static const List<BoxShadow> search = AppShadows.search;
 }
 
-/// Manrope throughout. Each getter takes its colour explicitly so a caller
-/// never has to remember which token a given role uses.
+/// Text styles of the Mobo components, all in Manrope.
+///
+/// Each method takes the colour to use, except [button].
 abstract final class MoboType {
-  static TextStyle title(Color color) =>
-      GoogleFonts.manrope(fontSize: 24, fontWeight: FontWeight.w600, color: color);
+  static TextStyle title(Color color) => GoogleFonts.manrope(
+    fontSize: 24,
+    fontWeight: FontWeight.w600,
+    color: color,
+  );
 
-  static TextStyle h3(Color color) =>
-      GoogleFonts.manrope(fontSize: 18, fontWeight: FontWeight.w700, color: color);
+  static TextStyle h3(Color color) => GoogleFonts.manrope(
+    fontSize: 18,
+    fontWeight: FontWeight.w700,
+    color: color,
+  );
 
-  static TextStyle body(Color color) =>
-      GoogleFonts.manrope(fontSize: 14, fontWeight: FontWeight.w400, color: color);
+  static TextStyle body(Color color) => GoogleFonts.manrope(
+    fontSize: 14,
+    fontWeight: FontWeight.w400,
+    color: color,
+  );
 
-  static TextStyle label(Color color) =>
-      GoogleFonts.manrope(fontSize: 16, fontWeight: FontWeight.w400, color: color);
+  static TextStyle label(Color color) => GoogleFonts.manrope(
+    fontSize: 16,
+    fontWeight: FontWeight.w400,
+    color: color,
+  );
 
-  static TextStyle fieldValue(Color color) =>
-      GoogleFonts.manrope(fontSize: 16, fontWeight: FontWeight.w600, color: color);
+  static TextStyle fieldValue(Color color) => GoogleFonts.manrope(
+    fontSize: 16,
+    fontWeight: FontWeight.w600,
+    color: color,
+  );
 
-  /// Pass [italic] for a text-field placeholder (§6); search boxes keep the
+  /// Placeholder text.
+  ///
+  /// Pass [italic] for a text field's placeholder; search boxes keep the
   /// upright hint.
   static TextStyle hint(Color color, {double size = 14, bool italic = false}) =>
       GoogleFonts.manrope(
@@ -179,21 +192,30 @@ abstract final class MoboType {
         color: color,
       );
 
-  static TextStyle chip(Color color) =>
-      GoogleFonts.manrope(fontSize: 13, fontWeight: FontWeight.w500, color: color);
+  static TextStyle chip(Color color) => GoogleFonts.manrope(
+    fontSize: 13,
+    fontWeight: FontWeight.w500,
+    color: color,
+  );
 
-  static TextStyle meta(Color color) =>
-      GoogleFonts.manrope(fontSize: 12, fontWeight: FontWeight.w600, color: color);
+  static TextStyle meta(Color color) => GoogleFonts.manrope(
+    fontSize: 12,
+    fontWeight: FontWeight.w600,
+    color: color,
+  );
 
   static TextStyle badge(Color color, {FontWeight weight = FontWeight.w600}) =>
       GoogleFonts.manrope(fontSize: 11, fontWeight: weight, color: color);
 
-  /// Button labels. The colour comes from the button's own foreground, so this
-  /// deliberately sets none — passing one here would fight the disabled state.
+  /// Button labels.
+  ///
+  /// Sets no colour: it comes from the button's own foreground, and one set
+  /// here would override the disabled state.
   static TextStyle button() =>
       GoogleFonts.manrope(fontSize: 16, fontWeight: FontWeight.bold);
 }
 
+/// Gaps, field heights and tap-target sizes of the Mobo components.
 abstract final class MoboSpacing {
   static const double page = 20;
 
@@ -203,12 +225,16 @@ abstract final class MoboSpacing {
   /// Between form fields.
   static const double fieldGap = 16;
 
-  static const double fieldMinHeight = 48;
+  /// Height of a single-line form field (text, dropdown), so their text and
+  /// values sit on the same centre line.
+  ///
+  /// Fields built from [AppTheme.fieldDecoration] size themselves instead.
+  static const double fieldMinHeight = 56;
   static const double iconButton = 48;
 
-  /// Every button in the app is this tall, so a Cancel/Save pair sits level.
+  /// Height of a button, so a Cancel/Save pair sits level.
   static const double buttonHeight = 48;
 
-  /// No tap target in the system goes below this.
+  /// Smallest tap target a control should have.
   static const double minTouchTarget = 36;
 }

@@ -1,7 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 
+/// Builds a route that slides [page] in from the right while fading it in.
 PageRoute<T> slidingPageTransitionRL<T>(BuildContext context, Widget page) {
   const curve = Curves.easeOutCubic;
   return PageRouteBuilder<T>(
@@ -27,6 +27,7 @@ PageRoute<T> slidingPageTransitionRL<T>(BuildContext context, Widget page) {
   );
 }
 
+/// Builds a route that slides [page] in from the left while fading it in.
 PageRoute<T> slidingPageTransitionLR<T>(BuildContext context, Widget page) {
   const curve = Curves.easeOutCubic;
   return PageRouteBuilder<T>(
@@ -52,6 +53,8 @@ PageRoute<T> slidingPageTransitionLR<T>(BuildContext context, Widget page) {
   );
 }
 
+/// Builds the native page route on iOS and a sliding one elsewhere, from the
+/// left when [fromLeft] is true.
 PageRoute<T> dynamicRoute<T>(
   BuildContext context,
   Widget page, {
