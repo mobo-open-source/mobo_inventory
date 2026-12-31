@@ -1,13 +1,18 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:hugeicons/hugeicons.dart';
 import 'package:provider/provider.dart';
 import 'package:go_router/go_router.dart';
 import '../providers/login_provider.dart';
 import '../../../core/routing/app_routes.dart';
+import '../../../core/services/inventory_access_service.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../shared/widgets/snackbars/custom_snackbar.dart';
 import 'login_layout.dart';
 
-/// Initial screen for configuring the Odoo server URL and selecting a database.
+/// First sign-in screen: the Odoo server address and, when there is a choice,
+/// its database.
 class ServerSetupScreen extends StatefulWidget {
   final bool isAddingAccount;
   final LoginProvider? provider;
@@ -26,6 +31,8 @@ class ServerSetupScreen extends StatefulWidget {
   State<ServerSetupScreen> createState() => _ServerSetupScreenState();
 }
 
+/// Looks the databases up as the address is typed and moves on to the
+/// credentials.
 class _ServerSetupScreenState extends State<ServerSetupScreen>
     with TickerProviderStateMixin {
   late AnimationController _databaseFadeController;
@@ -53,6 +60,16 @@ class _ServerSetupScreenState extends State<ServerSetupScreen>
     _databaseFadeAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(parent: _databaseFadeController, curve: Curves.easeInOut),
     );
+
+    // Left by AppEntry after it signed out a session that failed its launch
+    // checks. Shown once, here.
+    final signOutMessage =
+        InventoryAccessService.consumePendingSignOutMessage();
+    if (signOutMessage != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) CustomSnackbar.showError(context, signOutMessage);
+      });
+    }
   }
 
   @override
@@ -62,10 +79,14 @@ class _ServerSetupScreenState extends State<ServerSetupScreen>
     super.dispose();
   }
 
+  /// Fades the database field in when there are databases to choose from, and
+  /// out otherwise.
   void _handleDatabaseFetch(LoginProvider provider) {
-    if (provider.urlCheck && provider.dropdownItems.isNotEmpty) {
+    if (!provider.databaseSettled &&
+        provider.urlCheck &&
+        provider.dropdownItems.isNotEmpty) {
       _databaseFadeController.forward();
-    } else if (!provider.urlCheck || provider.dropdownItems.isEmpty) {
+    } else {
       _databaseFadeController.reverse();
     }
   }
@@ -75,16 +96,17 @@ class _ServerSetupScreenState extends State<ServerSetupScreen>
       AppRoutes.login,
       extra: {
         'url': provider.getFullUrl(),
-        'database': provider.database!,
+        'database': provider.serverPicksDatabase ? '' : provider.database!,
         'isAddingAccount': widget.isAddingAccount,
+        'serverPicksDatabase': provider.serverPicksDatabase,
       },
     );
   }
 
   bool _canProceedToCredentials(LoginProvider provider) {
     return provider.urlController.text.trim().isNotEmpty &&
-        provider.database != null &&
-        provider.database!.isNotEmpty &&
+        (provider.serverPicksDatabase ||
+            (provider.database != null && provider.database!.isNotEmpty)) &&
         !provider.isLoadingDatabases &&
         provider.urlCheck;
   }
@@ -128,8 +150,31 @@ class _ServerSetupScreenState extends State<ServerSetupScreen>
               FocusScope.of(context).unfocus();
             },
             child: LoginLayout(
-              title: 'Sign In',
+              title: widget.isAddingAccount ? 'Add Account' : 'Sign In',
               subtitle: 'Configure your server connection',
+              backButton: widget.isAddingAccount
+                  ? Positioned(
+                      top: 24,
+                      left: 0,
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          onTap: () => Navigator.of(context).pop(),
+                          borderRadius: BorderRadius.circular(32),
+                          child: Container(
+                            height: 64,
+                            width: 64,
+                            alignment: Alignment.center,
+                            child: const HugeIcon(
+                              icon: HugeIcons.strokeRoundedArrowLeft01,
+                              color: Colors.white,
+                              size: 24,
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  : null,
               child: Form(
                 key: provider.formKey,
                 child: Column(
@@ -171,8 +216,10 @@ class _ServerSetupScreenState extends State<ServerSetupScreen>
                       },
                       child: LoginUrlTextField(
                         controller: provider.urlController,
-                        hint: 'Enter Server Address',
-                        prefixIcon: Icons.dns,
+                        hint: widget.isAddingAccount
+                            ? 'Server Address'
+                            : 'Enter Server Address',
+                        prefixIcon: HugeIcons.strokeRoundedServerStack01,
                         enabled: !provider.disableFields,
                         hasError: urlHasError,
                         selectedProtocol: provider.selectedProtocol,
@@ -333,10 +380,26 @@ class _ServerSetupScreenState extends State<ServerSetupScreen>
                       },
                     ),
 
+                    if (provider.dbInfoMessage != null) ...[
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8.0),
+                        child: Text(
+                          provider.dbInfoMessage!,
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w400,
+                          ),
+                        ),
+                      ),
+                    ],
+
                     LoginErrorDisplay(error: inlineError),
 
                     LoginButton(
                       text: 'Next',
+                      isLoading: provider.isLoadingDatabases,
+                      isEnabled: _canProceedToCredentials(provider),
                       onPressed: _canProceedToCredentials(provider)
                           ? () => _goToCredentials(provider)
                           : null,
@@ -352,6 +415,7 @@ class _ServerSetupScreenState extends State<ServerSetupScreen>
   }
 }
 
+/// Shows a list of matching [suggestions] under the address field in [child].
 class _CustomAutocompleteField extends StatefulWidget {
   final TextEditingController controller;
   final List<String> suggestions;
@@ -372,6 +436,7 @@ class _CustomAutocompleteField extends StatefulWidget {
       _CustomAutocompleteFieldState();
 }
 
+/// Filters the suggestions and keeps their overlay in step with the field.
 class _CustomAutocompleteFieldState extends State<_CustomAutocompleteField> {
   bool _showSuggestions = false;
   List<String> _filteredSuggestions = [];
@@ -453,6 +518,8 @@ class _CustomAutocompleteFieldState extends State<_CustomAutocompleteField> {
     }
   }
 
+  /// Filters the suggestions by the typed address, then shows, refreshes or
+  /// removes the overlay to match.
   void _updateSuggestions() {
     final text = widget.controller.text.toLowerCase().trim();
 
@@ -515,6 +582,7 @@ class _CustomAutocompleteFieldState extends State<_CustomAutocompleteField> {
     return url;
   }
 
+  /// Inserts the overlay after the current frame, unless it is already shown.
   void _showSuggestionsOverlay() {
     if (_filteredSuggestions.isEmpty || !widget.enableSuggestions) {
       return;
@@ -529,11 +597,11 @@ class _CustomAutocompleteFieldState extends State<_CustomAutocompleteField> {
         renderBox?.size.width ?? (MediaQuery.of(context).size.width - 48);
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final backgroundColor = isDark ? const Color(0xFF2D2D2D) : Colors.white;
+    final backgroundColor = isDark ? AppTheme.darkPopupSurface : Colors.white;
     final textColor = isDark ? Colors.white : Colors.black87;
     final hoverColor = isDark
-        ? Colors.white.withOpacity(0.1)
-        : Colors.black.withOpacity(0.05);
+        ? Colors.white.withValues(alpha: 0.1)
+        : Colors.black.withValues(alpha: 0.05);
 
     _overlayEntry = OverlayEntry(
       builder: (overlayContext) => Positioned(
@@ -543,17 +611,17 @@ class _CustomAutocompleteFieldState extends State<_CustomAutocompleteField> {
           showWhenUnlinked: false,
           offset: const Offset(0, 60),
           child: Material(
-            elevation: 12.0,
+            elevation: 4,
             color: backgroundColor,
-            borderRadius: BorderRadius.circular(12),
-            shadowColor: Colors.black.withOpacity(0.2),
+            borderRadius: BorderRadius.circular(16),
+            shadowColor: Colors.black.withValues(alpha: 0.2),
             child: Container(
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(16),
                 border: Border.all(
                   color: isDark
-                      ? Colors.white.withOpacity(0.1)
-                      : Colors.black.withOpacity(0.1),
+                      ? Colors.white.withValues(alpha: 0.1)
+                      : Colors.black.withValues(alpha: 0.1),
                   width: 1,
                 ),
               ),

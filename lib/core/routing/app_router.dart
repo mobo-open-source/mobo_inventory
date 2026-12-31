@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -42,37 +43,35 @@ import '../../features/inventory/providers/stock_location_provider.dart';
 import '../../features/warehouse/providers/warehouse_provider.dart';
 import '../../features/locations/providers/location_provider.dart';
 import '../../features/manufacturing/providers/manufacturing_provider.dart';
+import '../theme/app_theme.dart';
 import 'app_routes.dart';
+import '../services/access_rights_service.dart';
 
+/// The app's routes and its one [GoRouter].
 class AppRouter {
   AppRouter._();
 
+  /// Key of the root navigator, for navigating without a screen's context.
   static final GlobalKey<NavigatorState> rootNavigatorKey =
       GlobalKey<NavigatorState>(debugLabel: 'root_navigator');
 
-  static CustomTransitionPage<T> _buildPageWithSlideTransition<T>({
+  /// Wraps [child] in a sliding page.
+  ///
+  /// It must stay a [CupertinoPage]. A `CustomTransitionPage` loses the iOS
+  /// swipe from the edge to go back.
+  static CupertinoPage<T> _buildPageWithSlideTransition<T>({
     required Widget child,
     required GoRouterState state,
   }) {
-    return CustomTransitionPage<T>(
-      key: state.pageKey,
-      child: child,
-      transitionsBuilder: (context, animation, secondaryAnimation, child) {
-        const begin = Offset(1.0, 0.0);
-        const end = Offset.zero;
-        const curve = Curves.easeInOut;
-
-        var tween = Tween(
-          begin: begin,
-          end: end,
-        ).chain(CurveTween(curve: curve));
-
-        var offsetAnimation = animation.drive(tween);
-
-        return SlideTransition(position: offsetAnimation, child: child);
-      },
-    );
+    return CupertinoPage<T>(key: state.pageKey, child: child);
   }
+
+  /// Redirects to the Dashboard when the user's Odoo rights hide the tab of
+  /// [branch], before its screen loads data it cannot read.
+  static String? _hiddenTabRedirect(int branch) =>
+      AccessRightsService.instance.isBranchVisible(branch)
+      ? null
+      : AppRoutes.dashboard;
 
   static final GoRouter _router = GoRouter(
     navigatorKey: rootNavigatorKey,
@@ -80,7 +79,9 @@ class AppRouter {
     errorBuilder: (context, state) {
       final isDark = Theme.of(context).brightness == Brightness.dark;
       return Scaffold(
-        backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+        backgroundColor: isDark
+            ? AppTheme.darkScaffold
+            : AppTheme.scaffoldBackground,
         appBar: AppBar(
           title: const Text('Something went wrong'),
           backgroundColor: Colors.transparent,
@@ -97,7 +98,7 @@ class AppRouter {
                 Icon(
                   Icons.error_outline,
                   size: 56,
-                  color: isDark ? Colors.red[300] : Colors.red[700],
+                  color: isDark ? StatusColors.errorIcon : StatusColors.red,
                 ),
                 const SizedBox(height: 16),
                 Text(
@@ -176,12 +177,15 @@ class AppRouter {
           String database = '';
           bool isAddingAccount = false;
           String? prefilledUsername;
+          bool serverPicksDatabase = false;
           final extra = state.extra;
           if (extra is Map<String, dynamic>) {
             url = extra['url'] as String? ?? '';
             database = extra['database'] as String? ?? '';
             isAddingAccount = extra['isAddingAccount'] as bool? ?? false;
             prefilledUsername = extra['prefilledUsername'] as String?;
+            serverPicksDatabase =
+                extra['serverPicksDatabase'] as bool? ?? false;
           }
           return NoTransitionPage(
             key: state.pageKey,
@@ -190,6 +194,7 @@ class AppRouter {
               database: database,
               isAddingAccount: isAddingAccount,
               prefilledUsername: prefilledUsername,
+              serverPicksDatabase: serverPicksDatabase,
             ),
           );
         },
@@ -218,8 +223,16 @@ class AppRouter {
       GoRoute(
         name: AppRoutes.resetPassword,
         path: AppRoutes.resetPassword,
-        pageBuilder: (context, state) =>
-            const NoTransitionPage(child: ResetPasswordScreen()),
+        pageBuilder: (context, state) {
+          final extra = state.extra;
+          final args = extra is Map ? extra : const {};
+          return NoTransitionPage(
+            child: ResetPasswordScreen(
+              url: args['url'] as String?,
+              database: args['database'] as String?,
+            ),
+          );
+        },
       ),
 
       StatefulShellRoute.indexedStack(
@@ -243,6 +256,8 @@ class AppRouter {
               GoRoute(
                 name: AppRoutes.inventory,
                 path: AppRoutes.inventory,
+                redirect: (context, state) =>
+                    _hiddenTabRedirect(AccessRightsService.inventoryBranch),
                 pageBuilder: (context, state) => NoTransitionPage(
                   child: const InventoryProductsListScreen(),
                 ),
@@ -255,6 +270,8 @@ class AppRouter {
               GoRoute(
                 name: AppRoutes.transfer,
                 path: AppRoutes.transfer,
+                redirect: (context, state) =>
+                    _hiddenTabRedirect(AccessRightsService.transferBranch),
                 pageBuilder: (context, state) =>
                     NoTransitionPage(child: const TransferListScreen()),
               ),
@@ -266,6 +283,8 @@ class AppRouter {
               GoRoute(
                 name: AppRoutes.replenishment,
                 path: AppRoutes.replenishment,
+                redirect: (context, state) =>
+                    _hiddenTabRedirect(AccessRightsService.replenishmentBranch),
                 pageBuilder: (context, state) {
                   final args = state.extra as Map<String, dynamic>?;
                   final initialSearchQuery =
@@ -285,6 +304,8 @@ class AppRouter {
               GoRoute(
                 name: AppRoutes.moveHistory,
                 path: AppRoutes.moveHistory,
+                redirect: (context, state) =>
+                    _hiddenTabRedirect(AccessRightsService.historyBranch),
                 pageBuilder: (context, state) =>
                     NoTransitionPage(child: const MoveHistoryScreen()),
               ),
@@ -433,6 +454,13 @@ class AppRouter {
         path: AppRoutes.inventoryProductEdit,
         pageBuilder: (context, state) {
           final args = state.extra as Map<String, dynamic>?;
+          // `{'create': true}` opens the same form to create a new product.
+          if (args?['create'] == true) {
+            return _buildPageWithSlideTransition(
+              child: const InventoryProductEditScreen(),
+              state: state,
+            );
+          }
           final productId = args?['productId'];
           if (productId == null) {
             return _buildPageWithSlideTransition(
@@ -531,6 +559,22 @@ class AppRouter {
         ),
       ),
       GoRoute(
+        name: AppRoutes.internalTransferList,
+        path: AppRoutes.internalTransferList,
+        pageBuilder: (context, state) => _buildPageWithSlideTransition(
+          child: const InternalTransferListScreen(),
+          state: state,
+        ),
+      ),
+      GoRoute(
+        name: AppRoutes.posOrderList,
+        path: AppRoutes.posOrderList,
+        pageBuilder: (context, state) => _buildPageWithSlideTransition(
+          child: const PosOrderListScreen(),
+          state: state,
+        ),
+      ),
+      GoRoute(
         name: AppRoutes.missingInventory,
         path: AppRoutes.missingInventory,
         pageBuilder: (context, state) {
@@ -564,6 +608,8 @@ class AppRouter {
     ],
   );
 
+  /// Returns the router. It is the same instance on every call, so rebuilding
+  /// the app keeps the current screen.
   static GoRouter build() {
     return _router;
   }

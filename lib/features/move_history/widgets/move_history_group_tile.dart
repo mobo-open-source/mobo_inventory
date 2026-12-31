@@ -1,17 +1,29 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import '../../../shared/widgets/cards/group_section_card.dart';
 import '../models/move_history_item.dart';
 import 'move_history_list_tile.dart';
 import '../../../core/routing/app_routes.dart';
 
+/// One collapsible group of the grouped move history.
 class MoveHistoryGroupTile extends StatelessWidget {
   final String groupKey;
+
+  /// The group's move lines on the server, not just those loaded.
   final int count;
-  final List<MoveHistoryItem> items;
+
+  /// The group's loaded move lines; null while they load.
+  final List<MoveHistoryItem>? items;
   final bool isDark;
   final ThemeData theme;
   final bool isExpanded;
   final VoidCallback onToggle;
+
+  /// Loads the move lines again; set when the last load failed.
+  final VoidCallback? onRetry;
+
+  /// Shown under the move lines, e.g. "Load more".
+  final Widget? footer;
 
   const MoveHistoryGroupTile({
     super.key,
@@ -22,108 +34,29 @@ class MoveHistoryGroupTile extends StatelessWidget {
     required this.theme,
     required this.isExpanded,
     required this.onToggle,
+    this.onRetry,
+    this.footer,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: isDark ? Colors.grey[900] : Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withOpacity(0.08)
-              : Colors.black.withOpacity(0.06),
-        ),
-        boxShadow: [
-          if (!isDark)
-            BoxShadow(
-              blurRadius: 16,
-              spreadRadius: 2,
-              offset: const Offset(0, 6),
-              color: Colors.black.withOpacity(0.08),
-            ),
-        ],
-      ),
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Column(
+    return GroupSectionCard(
+      title: groupKey,
+      subtitle: '$count ${count == 1 ? 'move' : 'moves'}',
+      isExpanded: isExpanded,
+      onToggle: onToggle,
+      isLoading: items == null,
+      onRetry: onRetry,
+      body: Column(
         children: [
-          Material(
-            color: Colors.transparent,
-            borderRadius: BorderRadius.circular(12),
-            child: InkWell(
-              onTap: onToggle,
-              borderRadius: BorderRadius.circular(12),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: theme.primaryColor.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Icon(
-                      Icons.history,
-                      color: theme.primaryColor,
-                      size: 20,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          groupKey,
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            color: isDark ? Colors.white : Colors.black87,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '$count ${count == 1 ? 'move' : 'moves'}',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: isDark ? Colors.grey[400] : Colors.grey[600],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Icon(
-                    isExpanded ? Icons.expand_less : Icons.expand_more,
-                    color: isDark ? Colors.grey[400] : Colors.grey[600],
-                  ),
-                ],
-                ),
-              ),
+          for (final item in items ?? const <MoveHistoryItem>[])
+            GestureDetector(
+              onTap: () {
+                context.pushNamed(AppRoutes.moveHistoryDetail, extra: item);
+              },
+              child: MoveHistoryListTile(item: item, isDark: isDark),
             ),
-          ),
-          if (isExpanded) ...[
-            const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.only(left: 16, right: 16, bottom: 16),
-              child: Column(
-                children: items
-                    .map(
-                      (item) => GestureDetector(
-                        onTap: () {
-                          context.pushNamed(
-                            AppRoutes.moveHistoryDetail,
-                            extra: item,
-                          );
-                        },
-                        child: MoveHistoryListTile(item: item, isDark: isDark),
-                      ),
-                    )
-                    .toList(),
-              ),
-            ),
-          ],
+          if (footer != null) footer!,
         ],
       ),
     );

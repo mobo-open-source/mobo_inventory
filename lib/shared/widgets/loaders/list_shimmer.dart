@@ -1,15 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:shimmer/shimmer.dart';
+import '../../../core/theme/app_theme.dart';
 
+/// Which placeholder row a [ListShimmer] list draws.
+///
+/// [product] and [simple] have their own layout; every other value draws the
+/// [standard] row.
 enum ShimmerType { standard, simple, product, search, settings, profile, form }
 
-/// A utility class for building complex shimmer loading effects for lists and grids.
+/// Builds shimmering placeholder rows to show while a list loads.
 class ListShimmer {
+  /// A card with an image, three lines of text and a badge and value on the
+  /// right.
   static Widget buildListItemShimmer(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final base = isDark ? Colors.grey[800]! : Colors.grey[300]!;
-    final highlight = isDark ? Colors.grey[700]! : Colors.grey[100]!;
-    final cardBg = isDark ? Colors.grey[850]! : Colors.white;
+    final base = AppTheme.shimmerBase(isDark);
+    final highlight = AppTheme.shimmerHighlight(isDark);
 
     return Shimmer.fromColors(
       baseColor: base,
@@ -17,20 +23,7 @@ class ListShimmer {
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: cardBg,
-          borderRadius: BorderRadius.circular(12),
-          boxShadow: [
-            BoxShadow(
-              color: isDark
-                  ? Colors.black.withOpacity(0.3)
-                  : Colors.black.withOpacity(0.05),
-              blurRadius: 4,
-              spreadRadius: 1,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
+        decoration: AppTheme.cardDecoration(isDark),
         child: Row(
           children: [
             Container(
@@ -52,7 +45,7 @@ class ListShimmer {
                     height: 18,
                     decoration: BoxDecoration(
                       color: base,
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: BorderRadius.circular(6),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -106,11 +99,11 @@ class ListShimmer {
     );
   }
 
+  /// A card with two lines of text and no image.
   static Widget buildSimpleListItemShimmer(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final base = isDark ? Colors.grey[800]! : Colors.grey[300]!;
-    final highlight = isDark ? Colors.grey[700]! : Colors.grey[100]!;
-    final cardBg = isDark ? Colors.grey[850]! : Colors.white;
+    final base = AppTheme.shimmerBase(isDark);
+    final highlight = AppTheme.shimmerHighlight(isDark);
 
     return Shimmer.fromColors(
       baseColor: base,
@@ -118,10 +111,7 @@ class ListShimmer {
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: cardBg,
-          borderRadius: BorderRadius.circular(12),
-        ),
+        decoration: AppTheme.cardDecoration(isDark),
         child: Row(
           children: [
             Expanded(
@@ -133,7 +123,7 @@ class ListShimmer {
                     height: 16,
                     decoration: BoxDecoration(
                       color: base,
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: BorderRadius.circular(6),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -154,11 +144,11 @@ class ListShimmer {
     );
   }
 
+  /// A card with an image, three lines of text and two values on the right.
   static Widget buildProductListItemShimmer(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final base = isDark ? Colors.grey[800]! : Colors.grey[300]!;
-    final highlight = isDark ? Colors.grey[700]! : Colors.grey[100]!;
-    final cardBg = isDark ? Colors.grey[850]! : Colors.white;
+    final base = AppTheme.shimmerBase(isDark);
+    final highlight = AppTheme.shimmerHighlight(isDark);
 
     return Shimmer.fromColors(
       baseColor: base,
@@ -166,10 +156,7 @@ class ListShimmer {
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: cardBg,
-          borderRadius: BorderRadius.circular(12),
-        ),
+        decoration: AppTheme.cardDecoration(isDark),
         child: Row(
           children: [
             Container(
@@ -190,7 +177,7 @@ class ListShimmer {
                     height: 18,
                     decoration: BoxDecoration(
                       color: base,
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: BorderRadius.circular(6),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -243,6 +230,10 @@ class ListShimmer {
     );
   }
 
+  /// A list of [itemCount] placeholder rows.
+  ///
+  /// It takes the height of its rows and does not scroll itself, so it can sit
+  /// inside another scroll view.
   static Widget buildListShimmer(
     BuildContext context, {
     int itemCount = 8,
@@ -266,6 +257,11 @@ class ListShimmer {
     );
   }
 
+  /// Placeholders for a grouped list: [groupCount] headers with [itemsPerGroup]
+  /// rows under each.
+  ///
+  /// It does not scroll, so place it in a scroll view when it can be taller
+  /// than the screen.
   static Widget buildGroupedListShimmer(
     BuildContext context, {
     int groupCount = 3,
@@ -273,8 +269,8 @@ class ListShimmer {
     ShimmerType type = ShimmerType.standard,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final base = isDark ? Colors.grey[800]! : Colors.grey[300]!;
-    final highlight = isDark ? Colors.grey[700]! : Colors.grey[100]!;
+    final base = AppTheme.shimmerBase(isDark);
+    final highlight = AppTheme.shimmerHighlight(isDark);
 
     return Column(
       children: List.generate(groupCount, (groupIndex) {
@@ -302,7 +298,7 @@ class ListShimmer {
                       height: 18,
                       decoration: BoxDecoration(
                         color: base,
-                        borderRadius: BorderRadius.circular(4),
+                        borderRadius: BorderRadius.circular(6),
                       ),
                     ),
                     const Spacer(),

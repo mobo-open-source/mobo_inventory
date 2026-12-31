@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:mobo_inv_app/shared/widgets/loaders/loading_widget.dart';
 
-/// A centered loading indicator with an optional status message.
+/// Centred dot animation with an optional [message] below it.
 class LoadingIndicator extends StatelessWidget {
   final String? message;
   final Color? color;
@@ -40,7 +40,7 @@ class LoadingIndicator extends StatelessWidget {
   }
 }
 
-/// A compact version of the loading indicator for use within buttons or small containers.
+/// A 20px version of [LoadingIndicator] for buttons and other small spaces.
 class SmallLoadingIndicator extends StatelessWidget {
   final Color? color;
 

@@ -28,6 +28,8 @@ void main() {
       expect(find.text('More'), findsOneWidget);
       expect(find.text('Child 1'), findsOneWidget);
       expect(find.text('Child 2'), findsOneWidget);
+      // No line between the heading and the first row.
+      expect(find.byType(Divider), findsNothing);
     },
   );
 }

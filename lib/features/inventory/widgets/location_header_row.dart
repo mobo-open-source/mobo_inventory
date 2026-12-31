@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// A widget displaying a table header for location stock lists.
+/// The column titles of the stock table.
 class LocationHeaderRow extends StatelessWidget {
   final bool isDark;
 
@@ -15,8 +15,8 @@ class LocationHeaderRow extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: isDark
-              ? Colors.white.withOpacity(0.08)
-              : Colors.black.withOpacity(0.06),
+              ? Colors.white.withValues(alpha: 0.08)
+              : Colors.black.withValues(alpha: 0.06),
         ),
       ),
       child: Row(
@@ -55,6 +55,7 @@ class LocationHeaderRow extends StatelessWidget {
   }
 }
 
+/// A muted, single-line column title.
 class _HeaderText extends StatelessWidget {
   final String text;
 

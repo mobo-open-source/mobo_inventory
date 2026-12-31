@@ -3,12 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:video_player/video_player.dart';
 import '../../../core/theme/app_theme.dart';
-import '../../../core/services/module_validation_service.dart';
-import '../../../core/services/odoo_session_manager.dart';
 import '../../../core/routing/app_routes.dart';
-import '../../widgets/snackbars/custom_snackbar.dart';
 
-/// The initial application screen that plays a promotional video and performs background module validation.
+/// First screen of the app: plays the splash video, then opens the app route.
+///
+/// It moves on when the video ends and after 3 seconds at most, so a slow or
+/// broken video never holds up the start. Coming back to it in the same run
+/// skips the video.
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
 
@@ -16,11 +17,12 @@ class SplashScreen extends StatefulWidget {
   State<SplashScreen> createState() => _SplashScreenState();
 }
 
+/// Plays the video and makes sure the app route is opened only once.
 class _SplashScreenState extends State<SplashScreen> {
+  /// Whether the video has already been started since the app was launched.
   static bool _hasPlayedOnce = false;
   VideoPlayerController? _videoController;
   bool _isVideoInitialized = false;
-  bool _isValidatingModules = false;
   Timer? _safetyTimer;
   bool _hasNavigated = false;
 
@@ -41,6 +43,10 @@ class _SplashScreenState extends State<SplashScreen> {
     _initializeVideo();
   }
 
+  /// Loads and plays the video, and moves on when it reaches its end.
+  ///
+  /// A video that takes too long to load is left to the safety timer; any other
+  /// error moves on after one second.
   Future<void> _initializeVideo() async {
     try {
       _videoController = VideoPlayerController.asset(
@@ -56,7 +62,9 @@ class _SplashScreenState extends State<SplashScreen> {
 
         try {
           await _videoController!.play().timeout(const Duration(seconds: 1));
-        } catch (_) {}
+        } catch (_) {
+          // The safety timer moves on when the video does not play.
+        }
 
         _videoController!.addListener(() {
           if (!_hasNavigated &&
@@ -69,6 +77,7 @@ class _SplashScreenState extends State<SplashScreen> {
         });
       }
     } on TimeoutException {
+      // The safety timer moves on.
     } catch (e) {
       if (mounted) {
         Future.delayed(const Duration(seconds: 1), () {
@@ -80,6 +89,7 @@ class _SplashScreenState extends State<SplashScreen> {
     }
   }
 
+  /// Moves on after 3 seconds, whatever the video is doing.
   void _startSafetyTimer() {
     _safetyTimer?.cancel();
     _safetyTimer = Timer(const Duration(seconds: 3), () {
@@ -95,45 +105,9 @@ class _SplashScreenState extends State<SplashScreen> {
     _safetyTimer?.cancel();
 
     if (!mounted) return;
+    // AppEntry checks the module and portal access and signs out a session that
+    // no longer qualifies. A second check here would race it.
     context.goNamed(AppRoutes.app);
-
-    Future.microtask(_runPostNavigationValidation);
-  }
-
-  Future<void> _runPostNavigationValidation() async {
-    if (_isValidatingModules) return;
-
-    setState(() {
-      _isValidatingModules = true;
-    });
-
-    try {
-      final session = await OdooSessionManager.getCurrentSession();
-      if (session == null) {
-        return;
-      }
-
-      final moduleStatus = await ModuleValidationService.instance
-          .validateRequiredModules(forceRefresh: true);
-
-      final inventoryInstalled = moduleStatus['stock'] ?? false;
-
-      if (!inventoryInstalled) {
-        Future.delayed(const Duration(milliseconds: 400), () {
-          if (mounted) {
-            CustomSnackbar.show(
-              context: context,
-              title: 'Missing Module',
-              message:
-                  '📦 The Inventory app is not installed on your Odoo server. '
-                  'Some features may not work. Please contact your administrator.',
-              type: SnackbarType.warning,
-              duration: const Duration(seconds: 8),
-            );
-          }
-        });
-      }
-    } catch (e) {}
   }
 
   @override

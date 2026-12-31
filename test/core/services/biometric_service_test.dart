@@ -23,6 +23,45 @@ void main() {
   });
 
   group('BiometricService', () {
+    group('unlock', () {
+      void authenticate(Future<bool> Function() answer) => when(
+        () => mockLocalAuth.authenticate(
+          localizedReason: any(named: 'localizedReason'),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer((_) => answer());
+
+      setUp(() async {
+        await BiometricService.setBiometricEnabled(true);
+        when(
+          () => mockLocalAuth.isDeviceSupported(),
+        ).thenAnswer((_) async => true);
+      });
+
+      test('opens after the fingerprint or the device PIN', () async {
+        authenticate(() async => true);
+        expect(await BiometricService.unlock(reason: 'r'), isTrue);
+        expect(await BiometricService.isBiometricEnabled(), isTrue);
+      });
+
+      test('stays locked when cancelled or locked out', () async {
+        authenticate(() async => false);
+        expect(await BiometricService.unlock(reason: 'r'), isFalse);
+
+        authenticate(() async => throw PlatformException(code: 'LockedOut'));
+        expect(await BiometricService.unlock(reason: 'r'), isFalse);
+        expect(await BiometricService.isBiometricEnabled(), isTrue);
+      });
+
+      test('a phone without a screen lock is not shut out', () async {
+        when(
+          () => mockLocalAuth.isDeviceSupported(),
+        ).thenAnswer((_) async => false);
+        expect(await BiometricService.unlock(reason: 'r'), isTrue);
+        expect(await BiometricService.isBiometricEnabled(), isFalse);
+      });
+    });
+
     group('isBiometricAvailable', () {
       test(
         'returns true when device is supported and can check biometrics',

@@ -152,13 +152,7 @@ void main() {
       await HttpOverrides.runZoned(() async {
         expect(
           () => databaseService.fetchDatabaseList('example.com'),
-          throwsA(
-            isA<Exception>().having(
-              (e) => e.toString(),
-              'message',
-              contains('Error fetching database list'),
-            ),
-          ),
+          throwsA(isA<SocketException>()),
         );
       }, createHttpClient: (_) => mockHttpClient);
     });

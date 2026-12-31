@@ -2,7 +2,11 @@ import 'package:odoo_rpc/odoo_rpc.dart';
 import '../../../core/services/odoo_session_manager.dart';
 import '../models/inventory_status.dart';
 
+/// Reads warehouses, locations, products and stock from Odoo.
+///
+/// Without a signed-in session the methods return an empty result.
 class InventoryService {
+  /// The signed-in client, or null when there is no session.
   Future<OdooClient?> _getClient() async {
     try {
       final client = await OdooSessionManager.getClientEnsured();
@@ -12,6 +16,7 @@ class InventoryService {
     }
   }
 
+  /// Whether Inventory is installed. Throws when warehouses can't be read.
   Future<bool> isInventoryInstalled() async {
     final client = await _getClient();
     if (client == null) return false;
@@ -30,6 +35,7 @@ class InventoryService {
     }
   }
 
+  /// Reads one transfer to tell a missing Inventory app from missing access.
   Future<InventoryStatus> checkInventoryStatus() async {
     final client = await _getClient();
     if (client == null) {
@@ -85,6 +91,7 @@ class InventoryService {
     }
   }
 
+  /// Fetches up to 80 warehouses with their stock location.
   Future<List<Map<String, dynamic>>> fetchWarehouses() async {
     final client = await _getClient();
     if (client == null) return [];
@@ -100,6 +107,8 @@ class InventoryService {
     return (result as List).cast<Map<String, dynamic>>();
   }
 
+  /// Fetches internal locations, or only those under a warehouse's stock
+  /// location.
   Future<List<Map<String, dynamic>>> fetchInternalLocations({
     int? warehouseLotStockLocationId,
   }) async {
@@ -125,6 +134,10 @@ class InventoryService {
     return (result as List).cast<Map<String, dynamic>>();
   }
 
+  /// Finds the variant with [barcode], or null.
+  ///
+  /// When no variant matches, it looks for a template and returns its first
+  /// variant.
   Future<Map<String, dynamic>?> findProductByBarcode(String barcode) async {
     final client = await _getClient();
     if (client == null) return null;
@@ -189,6 +202,7 @@ class InventoryService {
     return vlist.isNotEmpty ? vlist.first : null;
   }
 
+  /// Finds up to 20 variants by name, internal reference or barcode.
   Future<List<Map<String, dynamic>>> searchProducts(String query) async {
     final client = await _getClient();
     if (client == null) return [];
@@ -218,6 +232,7 @@ class InventoryService {
     return (result as List).cast<Map<String, dynamic>>();
   }
 
+  /// Fetches a product's quants in internal locations, negative stock included.
   Future<List<Map<String, dynamic>>> fetchQuantsForProduct(
     int productId,
   ) async {
@@ -232,7 +247,7 @@ class InventoryService {
         'domain': [
           ['product_id', '=', productId],
           ['location_id.usage', '=', 'internal'],
-          ['quantity', '>', 0],
+          ['quantity', '!=', 0],
         ],
         'fields': [
           'id',

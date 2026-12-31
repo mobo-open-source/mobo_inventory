@@ -3,7 +3,8 @@ import 'package:provider/provider.dart';
 import '../providers/login_provider.dart';
 import '../pages/server_setup_screen.dart';
 
-/// The entry point for the login feature, providing the [LoginProvider].
+/// Entry point of the login feature: the server setup screen under a
+/// [LoginProvider].
 class LoginPage extends StatelessWidget {
   const LoginPage({super.key});
 

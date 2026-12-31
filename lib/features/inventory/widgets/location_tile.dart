@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
-/// A tile widget displaying stock quantity information for a specific location.
+import '../../../core/theme/app_theme.dart';
+
+/// A row of the stock table: a location and its on-hand and reserved quantity.
 class LocationTile extends StatelessWidget {
   final bool isDark;
   final String locationName;
@@ -24,26 +26,9 @@ class LocationTile extends StatelessWidget {
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-      decoration: BoxDecoration(
-        color: isDark ? Colors.grey[850] : Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isDark ? Colors.grey[850]! : Colors.grey[200]!,
-          width: 0.5,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF000000).withOpacity(0.05),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
-            spreadRadius: 2,
-          ),
-        ],
-      ),
+      decoration: AppTheme.cardDecoration(isDark),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final isWide = constraints.maxWidth >= 520;
-
           return Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -82,6 +67,7 @@ class LocationTile extends StatelessWidget {
   String _formatQty(double v) => v.toStringAsFixed(2);
 }
 
+/// A single-line text cell.
 class _CellText extends StatelessWidget {
   final String text;
   final bool isDark;
@@ -104,6 +90,7 @@ class _CellText extends StatelessWidget {
   }
 }
 
+/// A bold quantity in the given colour.
 class _QtyText extends StatelessWidget {
   final String text;
   final Color color;

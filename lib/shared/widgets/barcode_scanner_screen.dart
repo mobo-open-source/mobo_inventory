@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
-/// A specialized screen that uses the device camera to scan and decode barcodes.
+/// Full-screen camera view that scans one barcode.
+///
+/// Pops with the barcode's raw value as a [String] as soon as one is read, or
+/// with null when the user closes the screen.
 class BarcodeScannerScreen extends StatefulWidget {
   const BarcodeScannerScreen({super.key});
 
@@ -9,8 +12,11 @@ class BarcodeScannerScreen extends StatefulWidget {
   State<BarcodeScannerScreen> createState() => _BarcodeScannerScreenState();
 }
 
+/// Owns the camera controller and reports the first barcode it reads.
 class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   final MobileScannerController _controller = MobileScannerController();
+
+  /// Set after the first read, so later detections do not pop another route.
   bool _isScanned = false;
 
   @override

@@ -1,8 +1,22 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
-import 'package:flutter/foundation.dart';
 
+import 'device_user_agent.dart';
+
+/// Requests an Odoo password reset email.
+///
+/// Works on the server's own web pages: it loads the reset form and submits it
+/// as a browser would.
 class ResetPasswordService {
+  /// Asks the server to email a password reset link to [login].
+  ///
+  /// Tries `/web/reset_password` first ([_tryWebInterfaceReset]), then the
+  /// other known reset and sign-up pages. Failures are returned, not thrown, in
+  /// a map with:
+  ///
+  /// * `success`: whether the request was accepted;
+  /// * `message`: the text to show the user;
+  /// * `fromServer`: true when Odoo itself gave the answer.
   static Future<Map<String, dynamic>> sendResetPasswordEmail({
     required String serverUrl,
     required String database,
@@ -23,8 +37,10 @@ class ResetPasswordService {
         login,
       );
 
+      // A result from Odoo itself is final: trying further would submit the
+      // request twice and replace the server's reason with a guess.
       if (webFlowResult['success'] == true ||
-          webFlowResult['requiresWebView'] == true) {
+          webFlowResult['fromServer'] == true) {
         return webFlowResult;
       }
 
@@ -47,8 +63,7 @@ class ResetPasswordService {
               .get(
                 Uri.parse('$cleanUrl$endpoint?db=$database'),
                 headers: {
-                  'User-Agent':
-                      'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36',
+                  'User-Agent': DeviceUserAgent.value,
                   'Accept':
                       'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
                   'Accept-Language': 'en-US,en;q=0.5',
@@ -97,13 +112,10 @@ class ResetPasswordService {
       }
 
       if (requiresRecaptcha) {
-        final webViewUrl = '$cleanUrl$workingEndpoint?db=$database';
         return {
           'success': false,
-          'requiresWebView': true,
-          'webViewUrl': webViewUrl,
           'message':
-              'This server requires additional security verification. Please complete the reset in the secure browser.',
+              'Unable to reset automatically due to server security (reCAPTCHA). Please try again later or contact your administrator.',
         };
       }
 
@@ -115,8 +127,7 @@ class ResetPasswordService {
 
       final headers = {
         'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent':
-            'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36',
+        'User-Agent': DeviceUserAgent.value,
         'Accept':
             'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
         'Accept-Language': 'en-US,en;q=0.5',
@@ -202,6 +213,9 @@ class ResetPasswordService {
                 )
                 .timeout(const Duration(seconds: 30));
 
+            final alertResult = _resultFromOdooAlert(redirectResponse.body);
+            if (alertResult != null) return alertResult;
+
             final responseBody = redirectResponse.body.toLowerCase();
             if (_containsSuccessIndicators(responseBody)) {
               return {
@@ -215,7 +229,9 @@ class ResetPasswordService {
                 'message': 'User not found or invalid email address.',
               };
             }
-          } catch (e) {}
+          } catch (_) {
+            // Best effort: the generic result below is used instead.
+          }
         }
 
         return {
@@ -226,6 +242,9 @@ class ResetPasswordService {
       }
 
       if (response.statusCode == 200) {
+        final alertResult = _resultFromOdooAlert(response.body);
+        if (alertResult != null) return alertResult;
+
         final responseBody = response.body.toLowerCase();
 
         if (_containsSuccessIndicators(responseBody)) {
@@ -278,10 +297,7 @@ class ResetPasswordService {
               'Unable to send reset email. Please verify your email address and try again.',
         };
       } else if (response.statusCode == 404) {
-        return {
-          'success': false,
-          'message': 'Reset password service not available on this server.',
-        };
+        return {'success': false, 'message': _resetDisabledMessage};
       } else {
         return {
           'success': false,
@@ -310,6 +326,62 @@ class ResetPasswordService {
     }
   }
 
+  static const String _resetDisabledMessage =
+      'Password reset is not enabled for this database. Please ask your '
+      'administrator to enable "Password Reset" in Odoo Settings, or to '
+      'reset your password for you.';
+
+  /// Matches the success or danger alert on Odoo's reset page.
+  static final RegExp _odooAlertPattern = RegExp(
+    r'''<p[^>]*class=["'][^"']*\balert-(danger|success)\b[^"']*["'][^>]*>(.*?)</p>''',
+    caseSensitive: false,
+    dotAll: true,
+  );
+
+  /// Reads the outcome Odoo itself rendered on the reset page, or null when the
+  /// page carries no alert.
+  ///
+  /// `auth_signup.reset_password` answers HTTP 200 for both outcomes. Odoo 17,
+  /// 18 and 19 show the confirmation in a `<p class="alert alert-success">` and
+  /// the reason for a failure in a `<p class="alert alert-danger">`. This must
+  /// be checked before any keyword matching, which cannot tell the two apart
+  /// reliably. The server's own wording is what the user reads.
+  static Map<String, dynamic>? _resultFromOdooAlert(String html) {
+    final match = _odooAlertPattern.firstMatch(html);
+    if (match == null) return null;
+
+    final text = (match.group(2) ?? '')
+        .replaceAll(RegExp(r'<[^>]*>'), ' ')
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&amp;', '&')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+
+    if (match.group(1)!.toLowerCase() == 'success') {
+      return {
+        'success': true,
+        'fromServer': true,
+        'message': text.isNotEmpty
+            ? text
+            : 'Password reset email sent successfully. Please check your '
+                  'email for reset instructions.',
+      };
+    }
+    return {
+      'success': false,
+      'fromServer': true,
+      'message': text.isNotEmpty
+          ? text
+          : 'Unable to send reset email. Please verify the email address is '
+                'correct.',
+    };
+  }
+
+  /// Whether the lower-case page text reads like a confirmation.
   static bool _containsSuccessIndicators(String responseBody) {
     return responseBody.contains('password reset') ||
         responseBody.contains('email sent') ||
@@ -319,6 +391,7 @@ class ResetPasswordService {
         responseBody.contains('email has been sent');
   }
 
+  /// Whether the lower-case page text reads like a failure.
   static bool _containsErrorIndicators(String responseBody) {
     return responseBody.contains('user not found') ||
         responseBody.contains('invalid email') ||
@@ -327,12 +400,15 @@ class ResetPasswordService {
         responseBody.contains('invalid user');
   }
 
+  /// Whether [email] is a syntactically valid email address.
   static bool isValidEmail(String email) {
     return RegExp(
       r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$',
     ).hasMatch(email);
   }
 
+  /// Whether [url] is a valid http or https address. A missing scheme is read
+  /// as `https://`.
   static bool isValidUrl(String url) {
     if (url.trim().isEmpty) return false;
     try {
@@ -366,6 +442,8 @@ class ResetPasswordService {
     }
   }
 
+  /// Collects the fields to submit: the login, the database, the redirect, and
+  /// the token fields found in [html].
   static Map<String, String> _extractAllFormData(
     String html,
     String login,
@@ -437,6 +515,8 @@ class ResetPasswordService {
     return formData;
   }
 
+  /// Returns the CSRF token from a form field, meta tag or script in [html], or
+  /// null.
   static String? _extractCsrfToken(String html) {
     final patterns = [
       RegExp(
@@ -467,58 +547,7 @@ class ResetPasswordService {
     return null;
   }
 
-  static String? _extractTokenValue(String html) {
-    final patterns = [
-      RegExp(
-        r'<input[^>]*name=["\x27]token["\x27][^>]*value=["\x27]([^"\x27]*)["\x27]',
-        caseSensitive: false,
-      ),
-      RegExp(
-        r'<input[^>]*value=["\x27]([^"\x27]*)["\x27][^>]*name=["\x27]token["\x27]',
-        caseSensitive: false,
-      ),
-
-      RegExp(
-        r'<input[^>]*type=["\x27]hidden["\x27][^>]*name=["\x27]token["\x27][^>]*value=["\x27]([^"\x27]*)["\x27]',
-        caseSensitive: false,
-      ),
-      RegExp(
-        r'<input[^>]*name=["\x27]token["\x27][^>]*type=["\x27]hidden["\x27][^>]*value=["\x27]([^"\x27]*)["\x27]',
-        caseSensitive: false,
-      ),
-
-      RegExp(
-        r'token["\x27]?\s*:\s*["\x27]([^"\x27]+)["\x27]',
-        caseSensitive: false,
-      ),
-      RegExp(
-        r'var\s+token\s*=\s*["\x27]([^"\x27]+)["\x27]',
-        caseSensitive: false,
-      ),
-
-      RegExp(
-        r'name=["\x27]token["\x27][^>]*value=["\x27]([^"\x27]*)["\x27]',
-        caseSensitive: false,
-      ),
-    ];
-
-    for (final pattern in patterns) {
-      final match = pattern.firstMatch(html);
-      if (match != null &&
-          match.group(1) != null &&
-          match.group(1)!.isNotEmpty) {
-        return match.group(1);
-      }
-    }
-
-    if (html.toLowerCase().contains('name="token"') ||
-        html.toLowerCase().contains("name='token'")) {
-      return null;
-    }
-
-    return null;
-  }
-
+  /// Whether the page asks for a reCAPTCHA, which the app cannot answer.
   static bool _detectRecaptcha(String responseBody) {
     final body = responseBody.toLowerCase();
 
@@ -540,6 +569,8 @@ class ResetPasswordService {
     return false;
   }
 
+  /// Posts the request as JSON to `/auth_signup/signup`, then falls back to
+  /// [_tryWebInterfaceReset].
   static Future<Map<String, dynamic>> _tryDirectApiReset(
     String cleanUrl,
     String database,
@@ -593,6 +624,11 @@ class ResetPasswordService {
     }
   }
 
+  /// Loads `/web/reset_password`, submits its form and reads the outcome.
+  ///
+  /// A 404 is final. Odoo answers it when password reset is switched off for
+  /// the database (Settings > Permissions > Password Reset) or `auth_signup` is
+  /// not installed, so trying other pages or trying later would not help.
   static Future<Map<String, dynamic>> _tryWebInterfaceReset(
     String cleanUrl,
     String database,
@@ -601,55 +637,36 @@ class ResetPasswordService {
     try {
       final loginUrl = '$cleanUrl/web/login';
       final resetUrl = '$cleanUrl/web/reset_password';
-      Map<String, String> cookies = {};
+      final dbQuery = database.isNotEmpty ? '&db=$database' : '';
 
-      final initialGet = await http
-          .get(
-            Uri.parse('$loginUrl?redirect=/web/login'),
-            headers: {
-              'User-Agent':
-                  'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36',
-              'Accept':
-                  'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-            },
-          )
-          .timeout(const Duration(seconds: 15));
+      final Map<String, String> cookies = {};
 
-      final initialSetCookie = initialGet.headers['set-cookie'];
-      if (initialSetCookie != null) {
-        cookies.addAll(_parseCookies(initialSetCookie));
+      // Seeds the cookie jar; the response body itself is not needed.
+      await _getFollowingRedirects(
+        '$loginUrl?redirect=/web/login$dbQuery',
+        cookies,
+      );
+
+      final resetGet = await _getFollowingRedirects(
+        '$resetUrl?redirect=/web/login$dbQuery',
+        cookies,
+        referer: '$loginUrl?redirect=/web/login$dbQuery',
+      );
+
+      if (resetGet.statusCode == 404) {
+        return {
+          'success': false,
+          'fromServer': true,
+          'message': _resetDisabledMessage,
+        };
       }
-
-      final resetGet = await http
-          .get(
-            Uri.parse('$resetUrl?redirect=/web/login'),
-            headers: {
-              'User-Agent':
-                  'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36',
-              'Accept':
-                  'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-              if (cookies.isNotEmpty)
-                'Cookie': cookies.entries
-                    .map((e) => '${e.key}=${e.value}')
-                    .join('; '),
-              'Referer': '$loginUrl?redirect=/web/login',
-            },
-          )
-          .timeout(const Duration(seconds: 15));
 
       if (resetGet.statusCode != 200) {
         return {
           'success': false,
-          'requiresWebView': true,
-          'webViewUrl': '$cleanUrl/web/login?db=$database',
           'message':
-              'Unable to load reset form automatically. Please complete the reset in the secure browser.',
+              'Unable to load reset form automatically (status ${resetGet.statusCode}). Please try again later.',
         };
-      }
-
-      final resetSetCookie = resetGet.headers['set-cookie'];
-      if (resetSetCookie != null) {
-        cookies.addAll(_parseCookies(resetSetCookie));
       }
 
       final csrfToken = _extractCsrfToken(resetGet.body);
@@ -660,25 +677,38 @@ class ResetPasswordService {
 
       formData['login'] = login;
       formData['redirect'] = '/web/login';
-
       final postHeaders = {
         'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent':
-            'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36',
+        'User-Agent': DeviceUserAgent.value,
         'Accept':
             'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
         'Origin': cleanUrl,
-        'Referer': '$resetUrl?redirect=/web/login',
-        'Cookie': cookies.entries.map((e) => '${e.key}=${e.value}').join('; '),
+        'Referer': '$resetUrl?redirect=/web/login$dbQuery',
+        if (cookies.isNotEmpty)
+          'Cookie': cookies.entries
+              .map((e) => '${e.key}=${e.value}')
+              .join('; '),
       };
 
-      final postResponse = await http
-          .post(
-            Uri.parse('$resetUrl?redirect=/web/login'),
-            headers: postHeaders,
-            body: Uri(queryParameters: formData).query,
-          )
-          .timeout(const Duration(seconds: 30));
+      final postRequest =
+          http.Request(
+              'POST',
+              Uri.parse('$resetUrl?redirect=/web/login$dbQuery'),
+            )
+            ..followRedirects = false
+            ..headers.addAll(postHeaders)
+            ..body = Uri(queryParameters: formData).query;
+
+      final postClient = http.Client();
+      final http.Response postResponse;
+      try {
+        final streamedResponse = await postClient
+            .send(postRequest)
+            .timeout(const Duration(seconds: 30));
+        postResponse = await http.Response.fromStream(streamedResponse);
+      } finally {
+        postClient.close();
+      }
 
       if (postResponse.statusCode == 302 || postResponse.statusCode == 303) {
         return {
@@ -689,6 +719,9 @@ class ResetPasswordService {
       }
 
       if (postResponse.statusCode == 200) {
+        final alertResult = _resultFromOdooAlert(postResponse.body);
+        if (alertResult != null) return alertResult;
+
         final body = postResponse.body.toLowerCase();
         if (_containsSuccessIndicators(body)) {
           return {
@@ -713,22 +746,95 @@ class ResetPasswordService {
 
       return {
         'success': false,
-        'requiresWebView': true,
-        'webViewUrl': '$cleanUrl/web/login?db=$database',
         'message':
-            'Unable to reset password automatically. Please complete the reset in the secure browser.',
+            'Unable to reset password automatically. Please try again later or contact your administrator.',
       };
     } catch (e) {
       return {
         'success': false,
-        'requiresWebView': true,
-        'webViewUrl': '$cleanUrl/web/login?db=$database',
         'message':
-            'Unable to reset password automatically. Please complete the reset in the secure browser.',
+            'Unable to reset password automatically. Please try again later or contact your administrator.',
       };
     }
   }
 
+  /// Sends a GET and follows its redirects by hand, adding the cookies set on
+  /// the way to [cookies].
+  ///
+  /// Throws an [http.ClientException] on a redirect loop or after [maxHops]
+  /// redirects.
+  static Future<http.Response> _getFollowingRedirects(
+    String url,
+    Map<String, String> cookies, {
+    String? referer,
+    int maxHops = 5,
+  }) async {
+    var currentUrl = url;
+    var currentReferer = referer;
+    final visitedCookieState = <String, String>{};
+
+    for (var hop = 0; hop <= maxHops; hop++) {
+      final cookieHeaderNow = cookies.entries
+          .map((e) => '${e.key}=${e.value}')
+          .join('; ');
+
+      if (visitedCookieState[currentUrl] == cookieHeaderNow) {
+        throw http.ClientException(
+          'Redirect loop detected (same URL and cookies repeated)',
+          Uri.parse(currentUrl),
+        );
+      }
+      visitedCookieState[currentUrl] = cookieHeaderNow;
+
+      final request = http.Request('GET', Uri.parse(currentUrl))
+        ..followRedirects = false
+        ..headers['User-Agent'] = DeviceUserAgent.value
+        ..headers['Accept'] =
+            'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8';
+      if (cookies.isNotEmpty) {
+        request.headers['Cookie'] = cookies.entries
+            .map((e) => '${e.key}=${e.value}')
+            .join('; ');
+      }
+      if (currentReferer != null) {
+        request.headers['Referer'] = currentReferer;
+      }
+
+      final client = http.Client();
+      http.Response response;
+      try {
+        final streamedResponse = await client
+            .send(request)
+            .timeout(const Duration(seconds: 15));
+        response = await http.Response.fromStream(streamedResponse);
+      } finally {
+        client.close();
+      }
+
+      final setCookie = response.headers['set-cookie'];
+      if (setCookie != null) {
+        cookies.addAll(_parseCookies(setCookie));
+      }
+
+      if (response.statusCode < 300 || response.statusCode >= 400) {
+        return response;
+      }
+
+      final location = response.headers['location'];
+      if (location == null) {
+        return response;
+      }
+
+      currentReferer = currentUrl;
+      currentUrl = location.startsWith('http')
+          ? location
+          : Uri.parse(currentUrl).resolve(location).toString();
+    }
+
+    throw http.ClientException('Too many redirects', Uri.parse(currentUrl));
+  }
+
+  /// Reads the cookie names and values of a combined `set-cookie` header.
   static Map<String, String> _parseCookies(String cookieHeader) {
     final cookies = <String, String>{};
     final cookiePattern = RegExp(

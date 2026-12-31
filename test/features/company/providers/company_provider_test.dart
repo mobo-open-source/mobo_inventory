@@ -61,9 +61,10 @@ void main() {
       ).thenAnswer((_) async => localCompanies);
 
       // Act
-      await provider.initialize();
+      final synced = await provider.initialize();
 
       // Assert
+      expect(synced, isFalse);
       expect(provider.companies, equals(localCompanies));
       expect(provider.isLoading, isFalse);
       verify(() => mockLocalDataSource.getAllCompanies()).called(1);
@@ -112,6 +113,10 @@ void main() {
           database: 'test_db',
         ),
       );
+      // The manager only reuses a client that belongs to the current session
+      // (same user, same server); any other client is replaced by a real one.
+      when(() => mockOdooClient.sessionId).thenReturn(odooSession);
+      when(() => mockOdooClient.baseURL).thenReturn('https://test.com');
 
       // Mock user companies fetch
       when(() => mockOdooClient.callKw(any())).thenAnswer((invocation) async {

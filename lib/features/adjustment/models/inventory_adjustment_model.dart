@@ -1,4 +1,6 @@
-/// Represents an inventory adjustment record in Odoo (`stock.quant`).
+import '../../../core/utils/odoo_value.dart';
+
+/// A stock count line in Odoo (`stock.quant`).
 class InventoryAdjustment {
   final int? id;
   final String? productName;
@@ -11,6 +13,11 @@ class InventoryAdjustment {
   final double difference;
   final String? scheduledDate;
   final String? user;
+  final String? category;
+  final String? company;
+
+  /// Whether a count is already recorded on the line, waiting to be applied.
+  final bool hasSavedCount;
 
   InventoryAdjustment({
     this.id,
@@ -24,8 +31,16 @@ class InventoryAdjustment {
     required this.difference,
     this.scheduledDate,
     this.user,
+    this.category,
+    this.company,
+    this.hasSavedCount = false,
   });
 
+  /// Reads a `stock.quant` record.
+  ///
+  /// Many2one values may be maps, `[id, name]` lists or, for the product and
+  /// the location, bare ids. A line that has not been counted takes the on-hand
+  /// quantity as its count.
   factory InventoryAdjustment.fromJson(Map<String, dynamic> json) {
     int? productId;
     String? productName;
@@ -77,8 +92,9 @@ class InventoryAdjustment {
       user = userList.length > 1 ? userList[1].toString() : null;
     }
 
-    final onHand = (json['available_quantity'] ?? json['quantity'] ?? 0)
-        .toDouble();
+    // `quantity`, not `available_quantity`: reserved stock is still on the
+    // shelf, and Odoo compares the count with `quantity`.
+    final onHand = (json['quantity'] as num? ?? 0).toDouble();
 
     final invSet = json['inventory_quantity_set'] == true;
     final counted = invSet && json['inventory_quantity'] is num
@@ -95,11 +111,19 @@ class InventoryAdjustment {
       onHandQuantity: onHand,
       countedQuantity: counted,
       difference: counted - onHand,
-      scheduledDate: json['inventory_date']?.toString(),
+      scheduledDate: odooString(json['inventory_date']),
       user: user,
+      category: _nameOf(json['product_categ_id']),
+      company: _nameOf(json['company_id']),
+      hasSavedCount: invSet,
     );
   }
 
+  /// Returns the name in an `[id, name]` pair, or null.
+  static String? _nameOf(dynamic value) =>
+      value is List && value.length > 1 ? value[1].toString() : null;
+
+  /// Builds `stock.quant` values, with the count marked as set.
   Map<String, dynamic> toJson() {
     return {
       if (id != null) 'id': id,
@@ -124,6 +148,7 @@ class InventoryAdjustment {
     double? difference,
     String? scheduledDate,
     String? user,
+    bool? hasSavedCount,
   }) {
     return InventoryAdjustment(
       id: id ?? this.id,
@@ -137,6 +162,9 @@ class InventoryAdjustment {
       difference: difference ?? this.difference,
       scheduledDate: scheduledDate ?? this.scheduledDate,
       user: user ?? this.user,
+      category: category,
+      company: company,
+      hasSavedCount: hasSavedCount ?? this.hasSavedCount,
     );
   }
 }

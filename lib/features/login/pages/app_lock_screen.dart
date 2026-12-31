@@ -5,7 +5,8 @@ import 'package:hugeicons/hugeicons.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../../../core/services/biometric_service.dart';
 
-/// Screen that acts as a biometric gate to the application.
+/// Locks the app until the user passes the fingerprint, face or device
+/// credential check.
 class AppLockScreen extends StatefulWidget {
   final VoidCallback? onAuthenticationSuccess;
 
@@ -15,6 +16,7 @@ class AppLockScreen extends StatefulWidget {
   State<AppLockScreen> createState() => _AppLockScreenState();
 }
 
+/// Asks for authentication on opening and offers a retry when it fails.
 class _AppLockScreenState extends State<AppLockScreen> {
   bool _isAuthenticating = false;
   bool _authenticationFailed = false;
@@ -29,6 +31,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
     });
   }
 
+  /// Runs the system authentication prompt and opens the app on success.
   Future<void> _performAuthentication() async {
     if (_isAuthenticating) return;
 
@@ -38,20 +41,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
     });
 
     try {
-      final isAvailable = await BiometricService.isBiometricAvailable();
-      if (!isAvailable) {
-        if (mounted) {
-          setState(() {
-            _isAuthenticating = false;
-            _authenticationFailed = true;
-            _errorMessage =
-                'Biometric authentication is not available on this device. Please disable biometric lock in settings.';
-          });
-        }
-        return;
-      }
-
-      final success = await BiometricService.authenticateWithBiometrics(
+      final success = await BiometricService.unlock(
         reason: 'Please authenticate to access the Mobo Inventory App',
       );
 
@@ -80,7 +70,8 @@ class _AppLockScreenState extends State<AppLockScreen> {
         setState(() {
           _isAuthenticating = false;
           _authenticationFailed = true;
-          _errorMessage = 'Authentication error: ${e.toString()}';
+          _errorMessage =
+              'Biometric authentication is unavailable right now. Please try again.';
         });
       }
     }
@@ -102,8 +93,8 @@ class _AppLockScreenState extends State<AppLockScreen> {
                   fit: BoxFit.cover,
                   colorFilter: ColorFilter.mode(
                     isDark
-                        ? Colors.black.withOpacity(0.7)
-                        : Colors.white.withOpacity(0.7),
+                        ? Colors.black.withValues(alpha: 0.7)
+                        : Colors.white.withValues(alpha: 0.7),
                     BlendMode.dstATop,
                   ),
                 ),
@@ -175,7 +166,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
           width: 32,
           height: 32,
           fit: BoxFit.fitWidth,
-          color: Colors.white,
+          colorFilter: const ColorFilter.mode(Colors.white, BlendMode.srcIn),
         ),
         const SizedBox(width: 12),
         Text(
@@ -290,7 +281,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
             child: Text(
               'Try Again',
               style: GoogleFonts.poppins(
-                fontSize: 14,
+                fontSize: 16,
                 fontWeight: FontWeight.bold,
               ),
             ),
@@ -303,7 +294,11 @@ class _AppLockScreenState extends State<AppLockScreen> {
   Widget _buildInitialDisplay() {
     return Column(
       children: [
-        Icon(Icons.fingerprint, size: 48, color: Colors.white.withOpacity(0.8)),
+        Icon(
+          Icons.fingerprint,
+          size: 48,
+          color: Colors.white.withValues(alpha: 0.8),
+        ),
         const SizedBox(height: 16),
         Text(
           'Touch sensor or use face unlock',

@@ -10,7 +10,11 @@ import '../../core/routing/app_routes.dart';
 import '../../core/utils/feature_refresh_helper.dart';
 import '../../shared/widgets/odoo_avatar.dart';
 
-/// A collection of widgets for the AppBar that handle company selection and profile navigation.
+/// Company selector and profile avatar for the right side of an [AppBar].
+///
+/// Switching company reloads the user profile and refreshes the features
+/// through [FeatureRefreshHelper]. The profile is also reloaded when the user
+/// comes back from the profile page.
 class AppBarProfileActions extends StatelessWidget {
   const AppBarProfileActions({super.key});
 
@@ -28,9 +32,7 @@ class AppBarProfileActions extends StatelessWidget {
             final companyName =
                 provider.selectedCompany?['name']?.toString() ?? 'company';
 
-            await context.read<ProfileProvider>().fetchUserProfile(
-              forceRefresh: true,
-            );
+            await context.read<ProfileProvider>().fetchUserProfile();
 
             if (context.mounted) {
               CustomSnackbar.showSuccess(context, 'Switched to $companyName');
@@ -62,9 +64,7 @@ class AppBarProfileActions extends StatelessWidget {
                 onPressed: () {
                   context.pushNamed(AppRoutes.profile).then((_) {
                     if (context.mounted) {
-                      context.read<ProfileProvider>().fetchUserProfile(
-                        forceRefresh: true,
-                      );
+                      context.read<ProfileProvider>().fetchUserProfile();
                     }
                   });
                 },

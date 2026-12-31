@@ -1,6 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:hugeicons/hugeicons.dart';
 
-/// A standard UI component for navigating through paginated data sets.
+/// The record count of a paged list, with previous and next arrows.
+///
+/// The arrows show only when there is another page to go to; a single page
+/// shows just its count. Leave the whole control out while there is no data, so
+/// an empty list shows no count.
 class PaginationControls extends StatelessWidget {
   final bool canGoToPreviousPage;
   final bool canGoToNextPage;
@@ -9,6 +14,10 @@ class PaginationControls extends StatelessWidget {
   final String paginationText;
   final bool isDark;
   final ThemeData theme;
+
+  /// Hides an arrow that has no page to move to, keeping its space, instead of
+  /// greying it out.
+  final bool hideDisabledArrows;
 
   const PaginationControls({
     super.key,
@@ -19,64 +28,92 @@ class PaginationControls extends StatelessWidget {
     required this.paginationText,
     required this.isDark,
     required this.theme,
+    this.hideDisabledArrows = false,
   });
+
+  /// The [paginationText] of a grouped list, such as `1-4/4` for four groups.
+  ///
+  /// As in Odoo, a grouped list pages through its groups, not its records.
+  static String groupsText(int groupCount) => '1-$groupCount/$groupCount';
 
   @override
   Widget build(BuildContext context) {
-    final Color disabled = isDark
-        ? Colors.white.withOpacity(0.28)
-        : Colors.black.withOpacity(0.28);
-    final Color iconActive = theme.primaryColor;
-    final Color iconInactive = disabled;
+    final hasOtherPages = canGoToPreviousPage || canGoToNextPage;
+
+    final activeColor = isDark ? Colors.white : Colors.black87;
+    final dimColor = isDark ? Colors.grey[600]! : Colors.grey[400]!;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 0, vertical: 7),
-          decoration: BoxDecoration(),
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: isDark ? Colors.grey[800] : Colors.grey[100],
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: isDark ? Colors.grey[700]! : Colors.grey[300]!,
+              width: 1,
+            ),
+          ),
           child: Text(
             paginationText,
             style: TextStyle(
-              fontSize: 12,
+              color: isDark ? Colors.grey[300] : Colors.grey[700],
+              fontSize: 13,
               fontWeight: FontWeight.w600,
-              color: isDark
-                  ? Colors.white.withOpacity(0.9)
-                  : const Color(0xFF4B5563),
             ),
           ),
         ),
-
-        const SizedBox(width: 12),
-
-        InkWell(
-          onTap: canGoToPreviousPage ? onPreviousPage : null,
-          customBorder: const CircleBorder(),
-          child: Padding(
-            padding: const EdgeInsets.all(4),
-            child: Icon(
-              Icons.chevron_left,
-              size: 20,
-              color: canGoToPreviousPage ? iconActive : iconInactive,
-            ),
+        if (hasOtherPages) ...[
+          _buildArrow(
+            icon: HugeIcons.strokeRoundedArrowLeft01,
+            enabled: canGoToPreviousPage,
+            onTap: onPreviousPage,
+            activeColor: activeColor,
+            dimColor: dimColor,
           ),
-        ),
-
-        const SizedBox(width: 6),
-
-        InkWell(
-          onTap: canGoToNextPage ? onNextPage : null,
-          customBorder: const CircleBorder(),
-          child: Padding(
-            padding: const EdgeInsets.all(4),
-            child: Icon(
-              Icons.chevron_right,
-              size: 20,
-              color: canGoToNextPage ? iconActive : iconInactive,
-            ),
+          _buildArrow(
+            icon: HugeIcons.strokeRoundedArrowRight01,
+            enabled: canGoToNextPage,
+            onTap: onNextPage,
+            activeColor: activeColor,
+            dimColor: dimColor,
           ),
-        ),
+        ],
       ],
+    );
+  }
+
+  Widget _buildArrow({
+    required IconData icon,
+    required bool enabled,
+    required VoidCallback onTap,
+    required Color activeColor,
+    required Color dimColor,
+  }) {
+    return Visibility(
+      visible: enabled || !hideDisabledArrows,
+      maintainSize: true,
+      maintainAnimation: true,
+      maintainState: true,
+      child: SizedBox(
+        width: 32,
+        height: 36,
+        child: InkWell(
+          onTap: enabled ? onTap : null,
+          customBorder: const CircleBorder(),
+          child: Center(
+            child: HugeIcon(
+              icon: icon,
+              size: 20,
+              color: enabled ? activeColor : dimColor,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

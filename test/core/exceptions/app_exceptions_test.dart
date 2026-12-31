@@ -13,7 +13,11 @@ void main() {
   group('Concrete App exceptions store properties correctly', () {
     test('NetworkException', () {
       final cause = Exception('root');
-      final e = app_exc.NetworkException('Net down', code: 'NET_1', cause: cause);
+      final e = app_exc.NetworkException(
+        'Net down',
+        code: 'NET_1',
+        cause: cause,
+      );
       expect(e.message, 'Net down');
       expect(e.code, 'NET_1');
       expect(e.cause, same(cause));

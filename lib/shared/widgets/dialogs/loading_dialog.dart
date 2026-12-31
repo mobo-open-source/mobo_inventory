@@ -1,23 +1,38 @@
 import 'package:flutter/material.dart';
+import '../../../core/theme/app_theme.dart';
 import '../loaders/loading_widget.dart';
 
+/// Blocking loading dialog over the whole app.
+///
+/// The user cannot dismiss it, so every [show] needs a [hide], also when the
+/// work fails.
 class LoadingDialog {
+  /// The loading dialogs showing, newest last.
+  ///
+  /// [hide] closes one of these rather than whatever route is on top, which can
+  /// be another dialog or the page itself.
+  static final List<Route<void>> _open = [];
+
+  /// Opens the dialog with an optional [message] under the animation.
   static void show(BuildContext context, {String? message}) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    showDialog(
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<void>(
       context: context,
       barrierDismissible: false,
-      barrierColor: Colors.black.withOpacity(0.2),
+      barrierColor: Colors.black.withValues(alpha: 0.2),
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
       builder: (ctx) => PopScope(
         canPop: false,
         child: Center(
           child: IntrinsicWidth(
             child: Card(
-              color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-              elevation: 8,
+              color: isDark ? AppTheme.darkSurface : Colors.white,
+              elevation: 0,
+              shadowColor: Colors.transparent,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(AppRadius.lg),
               ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
@@ -53,11 +68,22 @@ class LoadingDialog {
         ),
       ),
     );
+    _open.add(route);
+    navigator.push(route).whenComplete(() => _open.remove(route));
   }
 
+  /// Closes the newest loading dialog; does nothing when none is showing.
   static void hide(BuildContext context) {
-    if (Navigator.canPop(context)) {
-      Navigator.pop(context);
+    while (_open.isNotEmpty) {
+      final route = _open.removeLast();
+      final navigator = route.navigator;
+      if (!route.isActive || navigator == null) continue;
+      if (route.isCurrent) {
+        navigator.pop();
+      } else {
+        navigator.removeRoute(route);
+      }
+      return;
     }
   }
 }

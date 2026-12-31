@@ -7,38 +7,38 @@
 ![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg?style=for-the-badge)
 
 
-Mobo Inventory is a robust mobile solution designed to seamlessly integrate with Odoo, empowering businesses to manage their warehouse operations with efficiency and precision. Built with Flutter, it offers a high-performance, intuitive interface for tracking stock, managing replenishments, and overseeing manufacturing processes directly from your mobile device.
+Mobo Inventory is a mobile app for Odoo's Inventory. It helps warehouse teams look up products, count stock, move goods and refill what runs low from a phone, connected directly to your own Odoo server. It is built with Flutter for Android and iOS.
 
 ##  Key Features
 
-###  Comprehensive Inventory Management
-- **Real-Time Stock Tracking**: Monitor stock levels across multiple locations and warehouses instantly.
-- **Product Management**: View detailed product information, sales history, and make quick edits to product details on the go.
-- **Stock Moves**: Full audit trail of all inventory movements for complete transparency.
-
-###  Manufacturing & Production
-- **Production Overview**: distinct view for manufacturing orders, grouped by status or date.
-- **Order Tracking**: Keep track of production progress and ensure timely fulfillment.
-- **Smart Filtering**: Advanced filtering options to quickly locate specific production orders.
-
-###  Advanced Replenishment
-- **Automated Workflows**: Trigger manual or automated replenishment rules directly from the app.
-- **Smart Order Points**: Edit minimum and maximum stock rules to optimize inventory levels.
-- **Snooze Functionality**: Temporarily snooze replenishment alerts for specific items.
+###  Products & Stock
+- **Find Products**: Search by name, by voice or by scanning a barcode, and filter or group the results.
+- **Product Details**: See prices, stock and stock per location, and create or edit products with photos and taxes.
+- **Barcode and QR Labels**: Show, print or share the code of a product.
+- **Stock Counts**: Count products per location and apply the difference in Odoo.
+- **Move History**: Follow every stock move, with filters and groups.
 
 ###  Transfers & Logistics
-- **Seamless Transfers**: Create and manage internal transfers, receipts, and delivery orders.
-- **Operation Types**: Support for various picking operation types.
-- **Detailed Forms**: Comprehensive forms for accurate data entry during transfer operations.
+- **Internal Transfers**: Create, edit, validate or cancel transfers between locations.
+- **Receipts and Deliveries**: Follow incoming and outgoing goods by status.
+- **Warehouses and Locations**: Look through the warehouses and locations of your companies.
+
+###  Replenishment
+- **Reordering Rules**: Change the minimum, the maximum and the quantity to order.
+- **Order or Automate**: Order what is needed now, or let Odoo order it automatically.
+- **Snooze**: Hide a rule until a later date.
+
+###  Manufacturing
+- **Production Overview**: See the manufacturing orders, grouped and filtered by status or date.
 
 ###  Security & User Experience
-- **Biometric Authentication**: Secure and fast login using fingerprint or Face ID.
-- **2-Factor Authentication (2FA)**: Support for Time-based One-Time Password (TOTP) for enhanced security.
-- **User Access Control**: Permission-based access governed by Odoo's user group settings.
-- **Switch Account**: Quickly swap between multiple Odoo accounts and databases.
-- **Multi-Company Support**: Easily switch between different company profiles.
-- **Dark Mode**: Fully optimized dark theme for comfortable usage.
-- **Performance**: Optimized with pagination and domain-based filtering for large datasets.
+- **App Lock**: Ask for the fingerprint, face or phone PIN before the app opens.
+- **Two-Factor Authentication (2FA)**: Sign in with the codes of your authenticator app.
+- **User Access Control**: The app follows the access rights of the user in Odoo.
+- **Switch Account**: Swap between several Odoo accounts and databases.
+- **Multi-Company Support**: Work in one company or in several at once.
+- **Saved Lists**: Warehouses, locations, receipts, deliveries and manufacturing orders stay readable without a connection.
+- **Dark Mode**: A dark theme for the whole app.
 
 ##  Screenshots
 
@@ -54,26 +54,34 @@ Mobo Inventory is a robust mobile solution designed to seamlessly integrate with
 
 ##  Technology Stack
 
-Mobo Inventory is built using modern technologies to ensure reliability and performance:
-
-- **Frontend**: Flutter (Dart)
+- **Framework**: Flutter (Dart)
 - **State Management**: Provider
-- **Local Database**: Isar (High-performance NoSQL database)
-- **Backend Integration**: Odoo RPC
 - **Navigation**: GoRouter
-- **Authentication**: Local Auth (Biometrics) & Odoo Session Management
-- **Reporting**: PDF & Printing capabilities
+- **Backend Integration**: Odoo JSON-RPC (`odoo_rpc`)
+- **Local Storage**: Isar, Shared Preferences and Flutter Secure Storage
+- **Authentication**: Odoo sessions and Local Auth (biometrics)
+- **Scanning and Printing**: Mobile Scanner, PDF and Printing
 
 ##  Supported Odoo Versions
 
-Tested and verified on:
-- **Odoo version 17 - 19** (Community & Enterprise)
+- **Odoo 16 to 20** (Community & Enterprise)
+
+The Inventory app has to be installed on the server. The Manufacturing app is only needed for the manufacturing orders.
+
+##  Permissions
+
+The app may ask for:
+
+- **Camera**: to scan barcodes and take photos
+- **Microphone**: to search by voice
+- **Photos**: to choose a picture for a product or your profile
+- **Fingerprint or Face ID**: for the app lock
 
 ##  Getting Started
 
 ### Prerequisites
-- Flutter SDK (Latest Stable)
-- Odoo Instance (v17 or higher recommended)
+- Flutter SDK (Latest Stable) with Dart `^3.9.2`
+- An Odoo server (version 16 to 20) with the Inventory app
 - Android Studio or VS Code
 
 ### Installation
@@ -89,16 +97,25 @@ Tested and verified on:
    flutter pub get
    ```
 
-3. **Generate code bindings**
-   Run the build runner to generate necessary code for Isar and JSON serialization:
-   ```bash
-   dart run build_runner build --delete-conflicting-outputs
-   ```
-
-4. **Run the application**
+3. **Run the application**
    ```bash
    flutter run
    ```
+
+The generated Isar files are part of the repository. Create them again only after changing an Isar model:
+
+```bash
+dart run build_runner build --delete-conflicting-outputs
+```
+
+### Build Release
+
+```bash
+flutter build apk --release
+flutter build ios --release
+```
+
+Android release builds are signed when `android/key.properties` names your keystore. Without that file they stay unsigned.
 
 ##  Usage
 
@@ -114,7 +131,6 @@ To get started with Mobo Inventory:
 
 Future improvements planned for Mobo Inventory:
 - [ ] **Offline Support**: Enable work without internet with automatic synchronization.
-- [ ] **Barcode Scanning**: Integrated barcode and QR code scanning for quick product lookup and stock moves.
 - [ ] **AI Support**: Intelligent stock predictions and optimized replenishment suggestions.
 
 ##  Contributing
@@ -125,6 +141,10 @@ We welcome contributions to improve Mobo Inventory!
 3. Commit your changes (`git commit -m 'Add NewFeature'`).
 4. Push to the branch (`git push origin feature/NewFeature`).
 5. Open a Pull Request.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks to run first, and
+[SECURITY.md](SECURITY.md) for reporting a security problem. Changes are listed in
+[CHANGELOG.md](CHANGELOG.md).
 
 ##  Maintainers
 

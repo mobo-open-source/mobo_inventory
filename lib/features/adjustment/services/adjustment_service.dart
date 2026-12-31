@@ -1,382 +1,124 @@
-import 'package:flutter/foundation.dart';
 import '../../../core/exceptions/inventory_exceptions.dart';
 import '../../../core/services/odoo_session_manager.dart';
+import '../models/adjustment_filter.dart';
 import '../models/inventory_adjustment_model.dart';
 
-/// Service for managing inventory adjustments and stock level updates in Odoo.
+/// Reads, records, applies and creates stock counts (`stock.quant`) in Odoo.
+///
+/// Quant calls carry the `inventory_mode` context, as Odoo's Physical Inventory
+/// screen does.
 class AdjustmentService {
-  /// Fetches a list of stock quants for inventory adjustment.
-  Future<List<InventoryAdjustment>> fetchAdjustments({
+  static const Map<String, dynamic> _inventoryContext = {
+    'inventory_mode': true,
+    'no_at_date': true,
+  };
+
+  /// Loads one page of the stock lines matching [filter].
+  Future<List<InventoryAdjustment>> fetchAdjustments(
+    AdjustmentFilter filter, {
     int offset = 0,
     int limit = 20,
-    String? searchQuery,
-    int? productId,
-    int? locationId,
-    bool internalLocations = true,
-    bool transitLocations = true,
-    bool onHand = false,
-    bool onHandFlag = false,
-    bool quantityPositive = false,
-    bool toCount = false,
-    bool countedSet = false,
-    bool toApply = false,
-    bool inStock = false,
-    bool conflicts = false,
-    bool negativeStock = false,
-    bool reservedOnly = false,
-    bool mineOnly = false,
-    DateTime? incomingDateStart,
-    DateTime? incomingDateEnd,
-    bool incomingDateToToday = false,
   }) async {
-    try {
-      List<dynamic> domain = [];
-
-      final usages = <String>[];
-      if (internalLocations) usages.add('internal');
-      if (transitLocations) usages.add('transit');
-      if (usages.isNotEmpty) {
-        domain.add(['location_id.usage', 'in', usages]);
-      }
-
-      if (productId != null) {
-        domain.add(['product_id', '=', productId]);
-      } else if (searchQuery != null && searchQuery.isNotEmpty) {
-        domain.add(['product_id', 'ilike', searchQuery]);
-      }
-
-      if (locationId != null) {
-        domain.add(['location_id', '=', locationId]);
-      }
-
-      if (quantityPositive) {
-        domain.add(['quantity', '>', 0]);
-      }
-      if (negativeStock) {
-        domain.add(['quantity', '<', 0]);
-      }
-      if (onHandFlag) {
-        domain.add(['on_hand', '=', true]);
-      }
-      if (inStock) {
-        domain.add(['quantity', '>', 0]);
-      }
-
-      if (toApply) {
-        domain.add(['inventory_quantity_set', '=', true]);
-        domain.add(['inventory_diff_quantity', '!=', 0]);
-      } else if (countedSet) {
-        domain.add(['inventory_quantity_set', '=', true]);
-      } else if (toCount) {
-        domain.add(['inventory_quantity_set', '=', false]);
-      } else {}
-      if (conflicts) domain.add(['is_outdated', '=', true]);
-      if (reservedOnly) domain.add(['reserved_quantity', '>', 0]);
-      if (mineOnly) {
-        final session = await OdooSessionManager.getCurrentSession();
-        final uid = session?.userId;
-        if (uid != null) {
-          domain.add(['user_id', '=', uid]);
-        }
-      }
-      if (incomingDateStart != null) {
-        final d =
-            "${incomingDateStart.year}-${incomingDateStart.month.toString().padLeft(2, '0')}-${incomingDateStart.day.toString().padLeft(2, '0')}";
-        domain.add(['inventory_date', '>=', d]);
-      }
-      if (incomingDateEnd != null) {
-        final d =
-            "${incomingDateEnd.year}-${incomingDateEnd.month.toString().padLeft(2, '0')}-${incomingDateEnd.day.toString().padLeft(2, '0')}";
-        domain.add(['inventory_date', '<=', d]);
-      }
-      if (incomingDateToToday) {
-        final now = DateTime.now();
-        final todayStr =
-            "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
-        domain.add(['inventory_date', '<=', todayStr]);
-      }
-
-      final result = await OdooSessionManager.callKwWithCompany({
-        'model': 'stock.quant',
-        'method': 'web_search_read',
-        'args': [],
-        'kwargs': {
-          'specification': {
-            'id': {},
-            'product_id': {
-              'fields': {'display_name': {}},
-            },
-            'location_id': {
-              'fields': {'display_name': {}},
-            },
-            'lot_id': {
-              'fields': {'display_name': {}},
-            },
-            'quantity': {},
-            'inventory_quantity': {},
-            'inventory_quantity_set': {},
-            'inventory_diff_quantity': {},
-            'inventory_date': {},
-            'user_id': {
-              'fields': {'display_name': {}},
-            },
-            'tracking': {},
-            'is_outdated': {},
-            'available_quantity': {},
-          },
-          'offset': offset,
-          'order':
-              'location_id ASC, inventory_date ASC, product_id ASC, package_id ASC, lot_id ASC, owner_id ASC',
-          'limit': limit,
-          'context': {
-            'bin_size': true,
-            'mail_notify_force_send': false,
-            'inventory_mode': true,
-            'no_at_date': true,
-          },
-          'count_limit': 10001,
-          'domain': domain,
-        },
-      });
-
-      if (result is Map<String, dynamic>) {
-        final records = result['records'] as List?;
-        final totalLength = result['length'] as int?;
-
-        if (records == null) {
-          return [];
-        }
-
-        int negQtyCount = 0;
-        int negAvailCount = 0;
-        for (int i = 0; i < records.length && i < 20; i++) {
-          final item = records[i] as Map<String, dynamic>;
-          final rawId = item['id'];
-          String? rawProd;
-          if (item['product_id'] is List) {
-            final l = item['product_id'] as List;
-            rawProd = l.length > 1
-                ? l[1]?.toString()
-                : l.isNotEmpty
-                ? l[0]?.toString()
-                : null;
-          } else if (item['product_id'] is Map) {
-            rawProd = (item['product_id'] as Map)['display_name']?.toString();
-          } else {
-            rawProd = item['product_id']?.toString();
-          }
-          String? rawLoc;
-          if (item['location_id'] is List) {
-            final l = item['location_id'] as List;
-            rawLoc = l.length > 1
-                ? l[1]?.toString()
-                : l.isNotEmpty
-                ? l[0]?.toString()
-                : null;
-          } else if (item['location_id'] is Map) {
-            rawLoc = (item['location_id'] as Map)['display_name']?.toString();
-          } else {
-            rawLoc = item['location_id']?.toString();
-          }
-          final qty = (item['quantity'] is num)
-              ? (item['quantity'] as num).toDouble()
-              : null;
-          final avail = (item['available_quantity'] is num)
-              ? (item['available_quantity'] as num).toDouble()
-              : null;
-          if (qty != null && qty < 0) negQtyCount++;
-          if (avail != null && avail < 0) negAvailCount++;
-        }
-        if (records.isNotEmpty) {}
-
-        final rawIds = records.map((item) => item['id']).toList();
-        final uniqueRawIds = rawIds.toSet().toList();
-        if (rawIds.length != uniqueRawIds.length) {}
-
-        final adjustments = records
-            .map(
-              (item) =>
-                  InventoryAdjustment.fromJson(item as Map<String, dynamic>),
-            )
-            .toList();
-
-        int negParsedOnHand = 0;
-        for (int i = 0; i < adjustments.length && i < 20; i++) {
-          final a = adjustments[i];
-          if (a.onHandQuantity < 0) negParsedOnHand++;
-        }
-        if (adjustments.isNotEmpty) {}
-
-        final seen = <int>{};
-        final uniqueAdjustments = adjustments.where((adj) {
-          if (adj.id == null) return true;
-          if (seen.contains(adj.id)) {
-            return false;
-          }
-          seen.add(adj.id!);
-          return true;
-        }).toList();
-
-        if (uniqueAdjustments.length != adjustments.length) {}
-
-        return uniqueAdjustments;
-      }
-
-      return [];
-    } catch (e) {
-      rethrow;
-    }
+    final rows = await OdooSessionManager.callKwWithCompany({
+      'model': 'stock.quant',
+      'method': 'search_read',
+      'args': [await _domainOf(filter)],
+      'kwargs': {
+        'fields': const [
+          'product_id',
+          'product_categ_id',
+          'location_id',
+          'company_id',
+          'lot_id',
+          'quantity',
+          'inventory_quantity',
+          'inventory_quantity_set',
+          'inventory_date',
+          'user_id',
+        ],
+        'offset': offset,
+        'limit': limit,
+        'order':
+            'location_id ASC, inventory_date ASC, product_id ASC, package_id ASC, lot_id ASC, owner_id ASC, id ASC',
+        'context': _inventoryContext,
+      },
+    });
+    if (rows is! List) return [];
+    return rows
+        .map(
+          (row) => InventoryAdjustment.fromJson(
+            Map<String, dynamic>.from(row as Map),
+          ),
+        )
+        .toList();
   }
 
-  Future<int> getAdjustmentCount({
-    String? searchQuery,
-    int? productId,
-    int? locationId,
-    bool internalLocations = true,
-    bool transitLocations = true,
-    bool onHand = false,
-    bool onHandFlag = false,
-    bool quantityPositive = false,
-    bool toCount = false,
-    bool countedSet = false,
-    bool toApply = false,
-    bool inStock = false,
-    bool conflicts = false,
-    bool negativeStock = false,
-    bool reservedOnly = false,
-    bool mineOnly = false,
-    DateTime? incomingDateStart,
-    DateTime? incomingDateEnd,
-    bool incomingDateToToday = false,
-  }) async {
-    try {
-      final usages = <String>[];
-      if (internalLocations) usages.add('internal');
-      if (transitLocations) usages.add('transit');
-      List<dynamic> domain = [];
-      if (usages.isNotEmpty) {
-        domain.add(['location_id.usage', 'in', usages]);
-      }
-      if (productId != null) {
-        domain.add(['product_id', '=', productId]);
-      } else if (searchQuery != null && searchQuery.isNotEmpty) {
-        domain.add(['product_id', 'ilike', searchQuery]);
-      }
-      if (locationId != null) {
-        domain.add(['location_id', '=', locationId]);
-      }
-      if (onHand) {
-        domain.add(['quantity', '>', 0]);
-      }
-      if (quantityPositive) {
-        domain.add(['quantity', '>', 0]);
-      }
-      if (negativeStock) {
-        domain.add(['quantity', '<', 0]);
-      }
-      if (onHandFlag) {
-        domain.add(['on_hand', '=', true]);
-      }
-      if (inStock) {
-        domain.add(['quantity', '>', 0]);
-      }
-      if (toCount) {
-        domain.add(['inventory_quantity_set', '=', false]);
-      }
-      if (countedSet) {
-        domain.add(['inventory_quantity_set', '=', true]);
-      }
-      if (toApply) {
-        domain.add(['inventory_quantity_set', '=', true]);
-        domain.add(['inventory_diff_quantity', '!=', 0]);
-      }
-
-      if (!(toApply || countedSet || toCount)) {}
-      if (conflicts) domain.add(['is_outdated', '=', true]);
-      if (reservedOnly) domain.add(['reserved_quantity', '>', 0]);
-      if (mineOnly) {
-        final session = await OdooSessionManager.getCurrentSession();
-        final uid = session?.userId;
-        if (uid != null) {
-          domain.add(['user_id', '=', uid]);
-        }
-      }
-      if (incomingDateStart != null) {
-        final d =
-            "${incomingDateStart.year}-${incomingDateStart.month.toString().padLeft(2, '0')}-${incomingDateStart.day.toString().padLeft(2, '0')}";
-        domain.add(['inventory_date', '>=', d]);
-      }
-      if (incomingDateEnd != null) {
-        final d =
-            "${incomingDateEnd.year}-${incomingDateEnd.month.toString().padLeft(2, '0')}-${incomingDateEnd.day.toString().padLeft(2, '0')}";
-        domain.add(['inventory_date', '<=', d]);
-      }
-      if (incomingDateToToday) {
-        final now = DateTime.now();
-        final todayStr =
-            "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
-        domain.add(['inventory_date', '<=', todayStr]);
-      }
-
-      final result = await OdooSessionManager.callKwWithCompany({
-        'model': 'stock.quant',
-        'method': 'search_count',
-        'args': [domain],
-        'kwargs': {
-          'context': {
-            'inventory_mode': true,
-            'no_at_date': true,
-            'from_mobile': true,
-          },
-        },
-      });
-
-      return result is int ? result : 0;
-    } catch (e) {
-      return 0;
-    }
+  /// Counts the stock lines matching [filter].
+  Future<int> getAdjustmentCount(AdjustmentFilter filter) async {
+    final count = await OdooSessionManager.callKwWithCompany({
+      'model': 'stock.quant',
+      'method': 'search_count',
+      'args': [await _domainOf(filter)],
+      'kwargs': {'context': _inventoryContext},
+    });
+    return count is int ? count : 0;
   }
 
+  Future<List<dynamic>> _domainOf(AdjustmentFilter filter) async {
+    final session = filter.mineOnly
+        ? await OdooSessionManager.getCurrentSession()
+        : null;
+    return filter.toDomain(userId: session?.userId);
+  }
+
+  /// Records [countedQuantity] as the count of [quantId] without applying it.
+  ///
+  /// The stock itself only changes once [applyAdjustment] runs.
   Future<bool> updateInventoryQuantity({
     required int quantId,
     required double countedQuantity,
   }) async {
-    try {
-      await OdooSessionManager.callKwWithCompany({
-        'model': 'stock.quant',
-        'method': 'write',
-        'args': [
-          [quantId],
-          {
-            'inventory_quantity': countedQuantity,
-            'inventory_quantity_set': true,
-          },
-        ],
-        'kwargs': {
-          'context': {'inventory_mode': true, 'no_at_date': true},
-        },
-      });
+    await OdooSessionManager.callKwWithCompany({
+      'model': 'stock.quant',
+      'method': 'write',
+      'args': [
+        [quantId],
+        {'inventory_quantity': countedQuantity, 'inventory_quantity_set': true},
+      ],
+      'kwargs': {'context': _inventoryContext},
+    });
 
-      return true;
-    } catch (e) {
-      rethrow;
-    }
+    return true;
   }
 
+  /// Applies the recorded count of [quantId], so that the stock matches it.
+  ///
+  /// Throws a [ValidationException] when the count is not applied because Odoo
+  /// asks something first, or because a serial number is already assigned, and
+  /// an [OdooApiException] for any other failure.
   Future<bool> applyAdjustment(int quantId) async {
     try {
-      await OdooSessionManager.callKwWithCompany({
+      final result = await OdooSessionManager.callKwWithCompany({
         'model': 'stock.quant',
         'method': 'action_apply_inventory',
         'args': [
           [quantId],
         ],
-        'kwargs': {
-          'context': {'inventory_mode': true, 'no_at_date': true},
-        },
+        'kwargs': {'context': _inventoryContext},
       });
 
+      // A window action means Odoo opened a wizard instead of applying.
+      if (result is Map && result['type'] == 'ir.actions.act_window') {
+        throw ValidationException(
+          'Inventory adjustment not applied',
+          _wizardMessage(result),
+          details: {'quant_id': quantId, 'wizard': result['res_model']},
+        );
+      }
+
       return true;
+    } on ValidationException {
+      rethrow;
     } catch (e) {
       final raw = e.toString();
 
@@ -425,6 +167,24 @@ class AdjustmentService {
     }
   }
 
+  /// Explains why Odoo opened the wizard in [action] and what to do about it.
+  static String _wizardMessage(Map<dynamic, dynamic> action) {
+    switch (action['res_model']) {
+      case 'stock.inventory.conflict':
+        return 'The stock of this product changed after it was counted, so the count was not applied. Refresh the list, count it again and apply.';
+      case 'stock.track.confirmation':
+        return 'This product is tracked by lot or serial number, so the count was not applied. Add the lot or serial number in Odoo first.';
+      default:
+        final name = action['name']?.toString() ?? '';
+        return 'Odoo needs another confirmation${name.isEmpty ? '' : ' ($name)'}, so the count was not applied. Finish it in Odoo.';
+    }
+  }
+
+  /// Creates a counted quant for a product that has no stock line yet.
+  ///
+  /// The quant has no lot or serial number. Returns its id, or null when Odoo
+  /// returns no record. Throws a [ValidationException] when the product is not
+  /// storable.
   Future<int?> createInventoryLine({
     required int productId,
     required int locationId,
@@ -436,52 +196,24 @@ class AdjustmentService {
           ? "${inventoryDate.year}-${inventoryDate.month.toString().padLeft(2, '0')}-${inventoryDate.day.toString().padLeft(2, '0')}"
           : null;
 
-      final payload = <String, dynamic>{
-        'inventory_quantity_set': true,
-        'location_id': locationId,
-        'product_id': productId,
-        'lot_id': false,
-        'accounting_date': false,
-        'inventory_quantity': countedQuantity,
-      };
-      if (dateStr != null) payload['inventory_date'] = dateStr;
-
+      // In inventory mode Odoo refuses a create with any field it does not
+      // expect, so only these are sent.
       final result = await OdooSessionManager.callKwWithCompany({
         'model': 'stock.quant',
-        'method': 'web_save',
-        'args': [[]],
-        'kwargs': {
-          'vals': payload,
-          'specification': {
-            'id': {},
-            'inventory_quantity_set': {},
-            'location_id': {
-              'fields': {'display_name': {}},
-            },
-            'product_id': {
-              'fields': {'display_name': {}},
-            },
-            'lot_id': {
-              'fields': {'display_name': {}},
-            },
-            'accounting_date': {},
-            'inventory_quantity': {},
-            'inventory_date': {},
+        'method': 'create',
+        'args': [
+          {
+            'product_id': productId,
+            'location_id': locationId,
+            'inventory_quantity': countedQuantity,
+            if (dateStr != null) 'inventory_date': dateStr,
           },
-          'context': {
-            'inventory_mode': true,
-            'no_at_date': true,
-            'default_product_id': productId,
-          },
-        },
+        ],
+        'kwargs': {'context': _inventoryContext},
       });
 
-      if (result is List && result.isNotEmpty) {
-        final rec = result.first as Map<String, dynamic>;
-        final id = rec['id'] as int?;
-        return id;
-      }
-      return null;
+      final id = result is List && result.isNotEmpty ? result.first : result;
+      return id is int ? id : null;
     } catch (e) {
       final errorStr = e.toString();
       if (errorStr.contains('ValidationError') &&
@@ -499,30 +231,27 @@ class AdjustmentService {
     }
   }
 
+  /// Loads up to 100 internal locations, ordered by their full name.
   Future<List<Map<String, dynamic>>> fetchLocations() async {
-    try {
-      final result = await OdooSessionManager.callKwWithCompany({
-        'model': 'stock.location',
-        'method': 'search_read',
-        'args': [
-          [
-            ['usage', '=', 'internal'],
-          ],
+    final result = await OdooSessionManager.callKwWithCompany({
+      'model': 'stock.location',
+      'method': 'search_read',
+      'args': [
+        [
+          ['usage', '=', 'internal'],
         ],
-        'kwargs': {
-          'fields': ['id', 'name', 'complete_name'],
-          'limit': 100,
-          'order': 'complete_name asc',
-        },
-      });
+      ],
+      'kwargs': {
+        'fields': ['id', 'name', 'complete_name'],
+        'limit': 100,
+        'order': 'complete_name asc',
+      },
+    });
 
-      if (result is List) {
-        return result.cast<Map<String, dynamic>>();
-      }
-
-      return [];
-    } catch (e) {
-      rethrow;
+    if (result is List) {
+      return result.cast<Map<String, dynamic>>();
     }
+
+    return [];
   }
 }

@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'common_dialog.dart';
 
-/// A specialized confirmation dialog for discarding unsaved changes.
+/// Asks whether to leave a page and lose its unsaved changes.
+///
+/// Pops with true to discard the changes and false to stay.
 class ConfirmDiscardDialog extends StatelessWidget {
   final String title;
   final String message;
@@ -33,6 +35,8 @@ class ConfirmDiscardDialog extends StatelessWidget {
     );
   }
 
+  /// Shows the dialog and returns the answer, or null when it is dismissed,
+  /// which callers should treat as staying.
   static Future<bool?> show(
     BuildContext context, {
     String title = 'Discard Changes?',

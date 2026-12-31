@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:shimmer/shimmer.dart';
 import '../../../shared/widgets/odoo_avatar.dart';
 
+/// The dashboard's banner: a greeting, the user's avatar and an offline note.
 class DashboardGreetingCard extends StatelessWidget {
   final String? userName;
-  final String? userAvatar; // Changed from Uint8List?
+
+  /// The avatar image as base64.
+  final String? userAvatar;
   final bool isLoading;
   final bool isOffline;
 
@@ -27,6 +30,7 @@ class DashboardGreetingCard extends StatelessWidget {
     }
   }
 
+  /// The greeting, with the user's first name when it is known.
   String _buildGreetingText() {
     if (userName == null || userName!.trim().isEmpty || userName == 'User') {
       return '${_getGreeting()}!';
@@ -58,14 +62,6 @@ class DashboardGreetingCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: theme.primaryColor,
         borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: theme.primaryColor.withOpacity(0.3),
-            offset: const Offset(0, 4),
-            blurRadius: 12,
-            spreadRadius: 0,
-          ),
-        ],
       ),
       child: Row(
         children: [
@@ -78,26 +74,26 @@ class DashboardGreetingCard extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Shimmer.fromColors(
-                            baseColor: Colors.white.withOpacity(0.3),
-                            highlightColor: Colors.white.withOpacity(0.6),
+                            baseColor: Colors.white.withValues(alpha: 0.3),
+                            highlightColor: Colors.white.withValues(alpha: 0.6),
                             child: Container(
                               height: 24,
                               width: 180,
                               decoration: BoxDecoration(
-                                color: Colors.white.withOpacity(0.4),
+                                color: Colors.white.withValues(alpha: 0.4),
                                 borderRadius: BorderRadius.circular(6),
                               ),
                             ),
                           ),
                           const SizedBox(height: 12),
                           Shimmer.fromColors(
-                            baseColor: Colors.white.withOpacity(0.2),
-                            highlightColor: Colors.white.withOpacity(0.4),
+                            baseColor: Colors.white.withValues(alpha: 0.2),
+                            highlightColor: Colors.white.withValues(alpha: 0.4),
                             child: Container(
                               height: 16,
                               width: 250,
                               decoration: BoxDecoration(
-                                color: Colors.white.withOpacity(0.3),
+                                color: Colors.white.withValues(alpha: 0.3),
                                 borderRadius: BorderRadius.circular(4),
                               ),
                             ),
@@ -123,7 +119,7 @@ class DashboardGreetingCard extends StatelessWidget {
                             style: TextStyle(
                               color: isOffline
                                   ? Colors.orange[200]
-                                  : Colors.white.withOpacity(0.9),
+                                  : Colors.white.withValues(alpha: 0.9),
                               fontSize: rs(13),
                               letterSpacing: 0,
                               fontWeight: FontWeight.w400,
@@ -145,13 +141,13 @@ class DashboardGreetingCard extends StatelessWidget {
   Widget _buildUserAvatar() {
     if (isLoading) {
       return Shimmer.fromColors(
-        baseColor: Colors.white.withOpacity(0.3),
-        highlightColor: Colors.white.withOpacity(0.6),
+        baseColor: Colors.white.withValues(alpha: 0.3),
+        highlightColor: Colors.white.withValues(alpha: 0.6),
         child: Container(
           width: 56,
           height: 56,
           decoration: BoxDecoration(
-            color: Colors.white.withOpacity(0.4),
+            color: Colors.white.withValues(alpha: 0.4),
             shape: BoxShape.circle,
           ),
         ),
@@ -163,21 +159,17 @@ class DashboardGreetingCard extends StatelessWidget {
       height: 56,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        border: Border.all(color: Colors.white.withOpacity(0.3), width: 2),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.2),
-            offset: const Offset(0, 2),
-            blurRadius: 8,
-          ),
-        ],
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.3),
+          width: 2,
+        ),
       ),
       child: OdooAvatar(
         imageBase64: userAvatar,
         size: 52,
         iconSize: 28,
-        placeholderColor: Colors.white.withOpacity(0.2),
-        iconColor: Colors.white.withOpacity(0.8),
+        placeholderColor: Colors.white.withValues(alpha: 0.2),
+        iconColor: Colors.white.withValues(alpha: 0.8),
         borderRadius: BorderRadius.circular(26),
       ),
     );

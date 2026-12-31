@@ -1,7 +1,12 @@
 import 'package:flutter/material.dart';
-import 'package:hugeicons/hugeicons.dart';
 
-/// A badge widget that displays the number of active filters currently applied.
+import '../../../core/theme/app_theme.dart';
+
+/// Pill above a list that shows how many filters are on.
+///
+/// With a [count] of 0 it reads "No filters applied", or shows nothing when
+/// [hasGroupBy] is true. The pill is black with white text, inverted in dark
+/// mode so it stands out from the dark background.
 class ActiveFiltersBadge extends StatelessWidget {
   final int count;
   final ThemeData theme;
@@ -13,6 +18,9 @@ class ActiveFiltersBadge extends StatelessWidget {
     required this.theme,
     this.hasGroupBy = false,
   });
+
+  /// Height of the pill, the same as the pagination count pill.
+  static const double height = 36;
 
   @override
   Widget build(BuildContext context) {
@@ -30,35 +38,41 @@ class ActiveFiltersBadge extends StatelessWidget {
             fontSize: 12,
             color: isDark
                 ? Colors.white70
-                : theme.colorScheme.onSurface.withOpacity(0.7),
+                : theme.colorScheme.onSurface.withValues(alpha: 0.7),
             fontWeight: FontWeight.w500,
           ),
         ),
       );
     }
 
+    final foreground = isDark ? Colors.black : Colors.white;
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      height: height,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: isDark ? Colors.white70 : Colors.black,
-        borderRadius: BorderRadius.circular(12),
+        color: isDark ? Colors.white : Colors.black,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(
-            HugeIcons.strokeRoundedFilterHorizontal,
-            size: 14,
-            color: Colors.white,
-          ),
-          const SizedBox(width: 4),
           Text(
-            '$count active',
+            '$count',
             style: TextStyle(
-              fontSize: 12,
-
-              color: isDark ? Colors.black : Colors.white,
-              fontWeight: FontWeight.w500,
+              fontSize: 13,
+              fontWeight: FontWeight.bold,
+              color: foreground,
+            ),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            'Active',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: foreground,
             ),
           ),
         ],

@@ -2,12 +2,19 @@ import 'package:flutter/foundation.dart';
 import '../../../core/exceptions/odoo_error_mapper.dart';
 import '../../../core/exceptions/inventory_exceptions.dart';
 import '../../../core/services/odoo_metadata_service.dart';
+import '../models/adjustment_filter.dart';
 import '../models/inventory_adjustment_model.dart';
 import '../services/adjustment_service.dart';
 
-/// State manager for inventory adjustment operations, handling data fetching, filtering, and quantity updates.
+/// Holds the stock count list with its filters, paging and quantity updates.
 class AdjustmentProvider extends ChangeNotifier {
-  final AdjustmentService _service = AdjustmentService();
+  AdjustmentProvider({AdjustmentService? service})
+    : _service = service ?? AdjustmentService();
+
+  final AdjustmentService _service;
+
+  /// Identifies the latest load, so an older answer cannot replace a newer one.
+  int _requestId = 0;
 
   List<InventoryAdjustment> adjustments = [];
   List<Map<String, dynamic>> _locations = [];
@@ -72,12 +79,22 @@ class AdjustmentProvider extends ChangeNotifier {
   bool get canGoToPreviousPage => _currentPage > 1;
   bool get canGoToNextPage => (_currentPage * _pageSize) < _totalCount;
 
+  /// The range on screen and the total, such as `21-40/135`.
   String getPaginationText() {
     final start = (_currentPage - 1) * _pageSize + 1;
     final end = (_currentPage * _pageSize).clamp(0, _totalCount);
     return "$start-$end/$_totalCount";
   }
 
+  /// Loads the current page and the total, replacing the list.
+  ///
+  /// The filter arguments take effect only when [updateFilters] is true, which
+  /// also returns to the first page. [searchQuery], [locationId] and the
+  /// incoming dates are then replaced even when null; the others keep their
+  /// value. [productId] applies to this call only.
+  ///
+  /// A call without [updateFilters] is ignored while a load is running; one
+  /// with it replaces the running load.
   Future<void> fetchAdjustments({
     String? searchQuery,
     int? productId,
@@ -100,21 +117,23 @@ class AdjustmentProvider extends ChangeNotifier {
     bool? incomingDateToToday,
     bool updateFilters = false,
   }) async {
-    try {
-      if (_isLoading && updateFilters != true) return;
+    if (_isLoading && !updateFilters) return;
+    final requestId = ++_requestId;
 
+    try {
       _isLoading = true;
       _error = null;
-      adjustments.clear();
-      notifyListeners();
+      adjustments = [];
 
       if (updateFilters) {
         _searchQuery = searchQuery ?? '';
         _selectedLocationId = locationId;
-        if (internalLocations != null)
+        if (internalLocations != null) {
           _filterInternalLocations = internalLocations;
-        if (transitLocations != null)
+        }
+        if (transitLocations != null) {
           _filterTransitLocations = transitLocations;
+        }
         if (onHand != null) _filterOnHand = onHand;
         if (onHandFlag != null) _onHandFlag = onHandFlag;
         if (quantityPositive != null) _quantityPositive = quantityPositive;
@@ -128,14 +147,16 @@ class AdjustmentProvider extends ChangeNotifier {
         if (mineOnly != null) _mineOnly = mineOnly;
         _incomingDateStart = incomingDateStart;
         _incomingDateEnd = incomingDateEnd;
-        if (incomingDateToToday != null)
+        if (incomingDateToToday != null) {
           _incomingDateToToday = incomingDateToToday;
+        }
         _currentPage = 1;
       }
 
       notifyListeners();
 
       final hasQuant = await OdooMetadataService.hasModel('stock.quant');
+      if (requestId != _requestId) return;
       if (!hasQuant) {
         _isLoading = false;
         _error = OdooErrorMapper.toUserMessage("KeyError: 'stock.quant'");
@@ -143,54 +164,16 @@ class AdjustmentProvider extends ChangeNotifier {
         return;
       }
 
-      final offset = (_currentPage - 1) * _pageSize;
-
+      final filter = _filterFor(productId);
       final results = await Future.wait([
         _service.fetchAdjustments(
-          offset: offset,
+          filter,
+          offset: (_currentPage - 1) * _pageSize,
           limit: _pageSize,
-          searchQuery: _searchQuery.isEmpty ? null : _searchQuery,
-          productId: productId,
-          locationId: _selectedLocationId,
-          internalLocations: _filterInternalLocations,
-          transitLocations: _filterTransitLocations,
-          onHand: _filterOnHand,
-          onHandFlag: _onHandFlag,
-          quantityPositive: _quantityPositive,
-          toCount: _filterToCount,
-          countedSet: _countedSet,
-          toApply: _filterToApply,
-          inStock: _filterInStock,
-          conflicts: _filterConflicts,
-          negativeStock: _filterNegativeStock,
-          reservedOnly: _reservedOnly,
-          mineOnly: _mineOnly,
-          incomingDateStart: _incomingDateStart,
-          incomingDateEnd: _incomingDateEnd,
-          incomingDateToToday: _incomingDateToToday,
         ),
-        _service.getAdjustmentCount(
-          searchQuery: _searchQuery.isEmpty ? null : _searchQuery,
-          productId: productId,
-          locationId: _selectedLocationId,
-          internalLocations: _filterInternalLocations,
-          transitLocations: _filterTransitLocations,
-          onHand: _filterOnHand,
-          onHandFlag: _onHandFlag,
-          quantityPositive: _quantityPositive,
-          toCount: _filterToCount,
-          countedSet: _countedSet,
-          toApply: _filterToApply,
-          inStock: _filterInStock,
-          conflicts: _filterConflicts,
-          negativeStock: _filterNegativeStock,
-          reservedOnly: _reservedOnly,
-          mineOnly: _mineOnly,
-          incomingDateStart: _incomingDateStart,
-          incomingDateEnd: _incomingDateEnd,
-          incomingDateToToday: _incomingDateToToday,
-        ),
+        _service.getAdjustmentCount(filter),
       ]);
+      if (requestId != _requestId) return;
 
       adjustments = results[0] as List<InventoryAdjustment>;
       _totalCount = results[1] as int;
@@ -199,6 +182,7 @@ class AdjustmentProvider extends ChangeNotifier {
       _error = null;
       notifyListeners();
     } catch (e) {
+      if (requestId != _requestId) return;
       _error =
           'Failed to fetch adjustments: ${OdooErrorMapper.toUserMessage(e)}';
       _isLoading = false;
@@ -206,13 +190,49 @@ class AdjustmentProvider extends ChangeNotifier {
     }
   }
 
+  AdjustmentFilter _filterFor(int? productId) => AdjustmentFilter(
+    searchQuery: _searchQuery,
+    productId: productId,
+    locationId: _selectedLocationId,
+    internalLocations: _filterInternalLocations,
+    transitLocations: _filterTransitLocations,
+    onHandFlag: _onHandFlag,
+    quantityPositive: _quantityPositive || _filterOnHand,
+    inStock: _filterInStock,
+    negativeStock: _filterNegativeStock,
+    toApply: _filterToApply,
+    countedSet: _countedSet,
+    toCount: _filterToCount,
+    conflicts: _filterConflicts,
+    reservedOnly: _reservedOnly,
+    mineOnly: _mineOnly,
+    incomingDateStart: _incomingDateStart,
+    incomingDateEnd: _incomingDateEnd,
+    incomingDateToToday: _incomingDateToToday,
+  );
+
+  /// Loads the first page for a new search, keeping every other filter.
+  Future<void> search(String query) => fetchAdjustments(
+    searchQuery: query,
+    locationId: _selectedLocationId,
+    incomingDateStart: _incomingDateStart,
+    incomingDateEnd: _incomingDateEnd,
+    updateFilters: true,
+  );
+
+  /// Loads [locations]. A failure keeps the current ones.
   Future<void> fetchLocations() async {
     try {
       _locations = await _service.fetchLocations();
       notifyListeners();
-    } catch (e) {}
+    } catch (_) {
+      // The current locations stay.
+    }
   }
 
+  /// Records a count without applying it, and updates its row in the list.
+  ///
+  /// Returns false and sets [error] on failure.
   Future<bool> updateCountedQuantity({
     required int quantId,
     required double countedQuantity,
@@ -233,6 +253,7 @@ class AdjustmentProvider extends ChangeNotifier {
           adjustments[index] = adjustments[index].copyWith(
             countedQuantity: countedQuantity,
             difference: countedQuantity - adjustments[index].onHandQuantity,
+            hasSavedCount: true,
           );
 
           notifyListeners();
@@ -250,6 +271,9 @@ class AdjustmentProvider extends ChangeNotifier {
     }
   }
 
+  /// Applies a recorded count and removes its row from the list.
+  ///
+  /// Returns false and sets [error] on failure.
   Future<bool> applyAdjustment(int quantId) async {
     try {
       _isLoading = true;
@@ -263,11 +287,7 @@ class AdjustmentProvider extends ChangeNotifier {
         if (index != -1) {
           adjustments.removeAt(index);
           _totalCount = _totalCount > 0 ? _totalCount - 1 : 0;
-
-          notifyListeners();
         }
-
-        fetchAdjustments();
       }
 
       _isLoading = false;
@@ -302,6 +322,7 @@ class AdjustmentProvider extends ChangeNotifier {
     }
   }
 
+  /// Resets the search, the filters and the grouping, without reloading.
   void clearFilters() {
     _searchQuery = '';
     _selectedLocationId = null;
@@ -326,17 +347,21 @@ class AdjustmentProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Reloads from the first page.
   Future<void> refresh() async {
     _currentPage = 1;
     await fetchAdjustments();
   }
 
+  /// Sets the field the page on screen is grouped by, or null for none.
   void setGroupBy(String? field) {
     _selectedGroupBy = field;
     notifyListeners();
   }
 
+  /// Drops the loaded data and every filter, for use when the account changes.
   void resetState() {
+    _requestId++;
     adjustments = [];
     _locations = [];
     _isLoading = false;

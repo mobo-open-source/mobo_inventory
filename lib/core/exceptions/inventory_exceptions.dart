@@ -1,3 +1,4 @@
+/// Base class of the errors raised by the inventory services.
 abstract class InventoryException implements Exception {
   final String message;
   final String? code;
@@ -9,21 +10,18 @@ abstract class InventoryException implements Exception {
   String toString() => 'InventoryException: $message';
 }
 
+/// A request that failed because of the connection, for the reason in [type].
 class NetworkException extends InventoryException {
   final NetworkErrorType type;
 
-  const NetworkException(
-    String message,
-    this.type, {
-    String? code,
-    Map<String, dynamic>? details,
-  }) : super(message, code: code, details: details);
+  const NetworkException(super.message, this.type, {super.code, super.details});
 
   @override
   String toString() =>
       'NetworkException(${type.toString().split('.').last}): $message';
 }
 
+/// The reasons for a [NetworkException].
 enum NetworkErrorType {
   connectionTimeout,
   serverUnavailable,
@@ -33,38 +31,37 @@ enum NetworkErrorType {
   unknown,
 }
 
+/// Input that was refused. [userMessage] is the text to show, and [field] the
+/// input it concerns.
 class ValidationException extends InventoryException {
   final String? field;
   final String userMessage;
 
   const ValidationException(
-    String message,
+    super.message,
     this.userMessage, {
     this.field,
-    String? code,
-    Map<String, dynamic>? details,
-  }) : super(message, code: code, details: details);
+    super.code,
+    super.details,
+  });
 
   @override
   String toString() =>
       'ValidationException${field != null ? '($field)' : ''}: $userMessage';
 }
 
+/// Local data that no longer matches the server, as described by [type].
 class SyncException extends InventoryException {
   final SyncErrorType type;
 
-  const SyncException(
-    String message,
-    this.type, {
-    String? code,
-    Map<String, dynamic>? details,
-  }) : super(message, code: code, details: details);
+  const SyncException(super.message, this.type, {super.code, super.details});
 
   @override
   String toString() =>
       'SyncException(${type.toString().split('.').last}): $message';
 }
 
+/// The reasons for a [SyncException].
 enum SyncErrorType {
   statusConflict,
   concurrentModification,
@@ -73,62 +70,66 @@ enum SyncErrorType {
   unknown,
 }
 
+/// An error answer from the Odoo server.
 class OdooApiException extends InventoryException {
   final int statusCode;
   final String? endpoint;
 
   const OdooApiException(
-    String message,
+    super.message,
     this.statusCode, {
     this.endpoint,
-    String? code,
-    Map<String, dynamic>? details,
-  }) : super(message, code: code, details: details);
+    super.code,
+    super.details,
+  });
 
   @override
   String toString() =>
       'OdooApiException($statusCode${endpoint != null ? ' - $endpoint' : ''}): $message';
 }
 
+/// An operation that breaks the business rule named in [rule].
 class BusinessRuleException extends InventoryException {
   final String rule;
 
   const BusinessRuleException(
-    String message,
+    super.message,
     this.rule, {
-    String? code,
-    Map<String, dynamic>? details,
-  }) : super(message, code: code, details: details);
+    super.code,
+    super.details,
+  });
 
   @override
   String toString() => 'BusinessRuleException($rule): $message';
 }
 
+/// An [operation] the user's access rights do not allow.
 class PermissionException extends InventoryException {
   final String operation;
 
   const PermissionException(
-    String message,
+    super.message,
     this.operation, {
-    String? code,
-    Map<String, dynamic>? details,
-  }) : super(message, code: code, details: details);
+    super.code,
+    super.details,
+  });
 
   @override
   String toString() => 'PermissionException($operation): $message';
 }
 
+/// A record that could not be found.
 class DataNotFoundException extends InventoryException {
   final String resourceType;
   final int? resourceId;
 
   const DataNotFoundException(
-    String message,
+    super.message,
     this.resourceType, {
     this.resourceId,
-    String? code,
-    Map<String, dynamic>? details,
-  }) : super(message, code: code, details: details);
+    super.code,
+    super.details,
+  });
 
   @override
   String toString() =>

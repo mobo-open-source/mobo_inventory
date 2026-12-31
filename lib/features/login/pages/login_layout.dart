@@ -1,12 +1,89 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:hugeicons/hugeicons.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'dart:async';
-import 'dart:math' as math;
 
-/// A shared layout wrapper for all login-related screens.
-/// Provides a consistent background, header, and styling.
+import '../../../core/services/odoo_session_manager.dart';
+import '../../../shared/widgets/dialogs/access_denied_dialog.dart';
+import '../widgets/login_field_icon.dart';
+
+/// Thrown when an account being switched to belongs to an expired database,
+/// so the caller can show [DatabaseExpiry.showExpiredDialog] instead of a
+/// generic failure.
+class DatabaseExpiredException implements Exception {
+  const DatabaseExpiredException();
+
+  @override
+  String toString() => DatabaseExpiry.message;
+}
+
+/// Refuses an Odoo database whose subscription has expired.
+///
+/// Odoo keeps answering RPC calls after a database expires; only its web client
+/// locks the screen. Every sign-in path therefore runs this check on the
+/// provisional session, before the module and access checks, and app launch
+/// runs it again on the stored session.
+class DatabaseExpiry {
+  DatabaseExpiry._();
+
+  static const String message =
+      'This database has expired. Please contact your administrator or '
+      'Odoo to renew the subscription.';
+
+  /// True when [sessionInfo] — a `/web/session/get_session_info` answer —
+  /// carries an `expiration_date` that has passed.
+  ///
+  /// Odoo Enterprise only sends that date to internal users; Community
+  /// databases have none and never expire. Uses the web client's own rule:
+  /// expired once the days left, rounded, reach zero.
+  static bool isExpiredSessionInfo(Map<String, dynamic>? sessionInfo) {
+    final raw = sessionInfo?['expiration_date'];
+    if (raw is! String) return false;
+
+    final match = RegExp(
+      r'^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2}))?',
+    ).firstMatch(raw.trim());
+    if (match == null) return false;
+
+    int part(int i) => int.tryParse(match.group(i) ?? '') ?? 0;
+    final expiry = DateTime.utc(
+      part(1),
+      part(2),
+      part(3),
+      part(4),
+      part(5),
+      part(6),
+    );
+    final daysLeft =
+        expiry.difference(DateTime.now()).inSeconds / Duration.secondsPerDay;
+    return daysLeft.round() <= 0;
+  }
+
+  /// Checks the session [OdooSessionManager] currently holds, provisional or
+  /// not. Fails open: a request that can't be answered never locks anyone
+  /// out.
+  static Future<bool> isCurrentSessionExpired() async {
+    return isExpiredSessionInfo(await OdooSessionManager.getSessionInfo());
+  }
+
+  /// The blocking dialog for a sign-in refused because the database expired.
+  static Future<void> showExpiredDialog(
+    BuildContext context, {
+    String actionLabel = 'OK',
+    VoidCallback? onClose,
+  }) {
+    return showAccessDeniedDialog(
+      context,
+      title: 'Database Expired',
+      message: message,
+      actionLabel: actionLabel,
+      onClose: onClose,
+    );
+  }
+}
+
+/// Shared frame of the sign-in screens: background, app name, title and form.
 class LoginLayout extends StatelessWidget {
   final String title;
   final String subtitle;
@@ -33,12 +110,12 @@ class LoginLayout extends StatelessWidget {
               decoration: BoxDecoration(
                 color: isDark ? Colors.grey[950] : Colors.grey[50],
                 image: DecorationImage(
-                  image: AssetImage('assets/images/loginbg.png'),
+                  image: const AssetImage('assets/images/loginbg.png'),
                   fit: BoxFit.cover,
                   colorFilter: ColorFilter.mode(
                     isDark
-                        ? Colors.black.withOpacity(1)
-                        : Colors.white.withOpacity(1),
+                        ? Colors.black.withValues(alpha: 1)
+                        : Colors.white.withValues(alpha: 1),
                     BlendMode.dstATop,
                   ),
                 ),
@@ -140,20 +217,23 @@ class LoginLayout extends StatelessWidget {
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        SvgPicture.asset(
-          'assets/images/app-logo/inventory-icon.svg',
-          width: 28,
-          height: 28,
-          fit: BoxFit.fitWidth,
-          color: Colors.white,
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6.0),
+          child: SvgPicture.asset(
+            'assets/images/app-logo/inventory-icon.svg',
+            width: 32,
+            height: 32,
+            fit: BoxFit.contain,
+            colorFilter: const ColorFilter.mode(Colors.white, BlendMode.srcIn),
+          ),
         ),
         const SizedBox(width: 12),
         Text(
-          'mobo inventory',
-          style: const TextStyle(
-            fontFamily: 'YaroRg',
+          'mobo Inventory',
+          style: GoogleFonts.manrope(
             color: Colors.white,
             fontSize: 28,
+            fontWeight: FontWeight.w800,
           ),
         ),
       ],
@@ -173,7 +253,6 @@ class LoginLayout extends StatelessWidget {
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 8),
-
         Text(
           subtitle,
           style: GoogleFonts.manrope(
@@ -188,10 +267,14 @@ class LoginLayout extends StatelessWidget {
   }
 }
 
+/// White text field of the sign-in screens.
+///
+/// [prefixIcon] is an [IconData] or a widget. An alert icon replaces
+/// [suffixIcon] while [hasError] is set.
 class LoginTextField extends StatelessWidget {
   final TextEditingController controller;
   final String hint;
-  final IconData prefixIcon;
+  final dynamic prefixIcon;
   final TextInputType? keyboardType;
   final bool obscureText;
   final bool enabled;
@@ -202,9 +285,9 @@ class LoginTextField extends StatelessWidget {
   final AutovalidateMode? autovalidateMode;
   final FocusNode? focusNode;
   final bool autofocus;
+  final List<String>? autofillHints;
   final TextInputAction? textInputAction;
   final ValueChanged<String>? onFieldSubmitted;
-  final List<String>? autofillHints;
 
   const LoginTextField({
     super.key,
@@ -221,15 +304,16 @@ class LoginTextField extends StatelessWidget {
     this.autovalidateMode,
     this.focusNode,
     this.autofocus = false,
+    this.autofillHints,
     this.textInputAction,
     this.onFieldSubmitted,
-    this.autofillHints,
   });
 
   @override
   Widget build(BuildContext context) {
     return TextFormField(
-      autofillHints: autofillHints,
+      textInputAction: textInputAction,
+      onFieldSubmitted: onFieldSubmitted,
       cursorColor: Colors.black,
       style: GoogleFonts.manrope(
         fontSize: 14,
@@ -241,28 +325,49 @@ class LoginTextField extends StatelessWidget {
       autofocus: autofocus,
       keyboardType: keyboardType,
       obscureText: obscureText,
-      textInputAction: textInputAction,
-      onFieldSubmitted: onFieldSubmitted,
       enabled: enabled,
+      enableSuggestions: false,
+      autocorrect: false,
       validator: validator,
       autovalidateMode: autovalidateMode,
       onChanged: onChanged,
+
+      autofillHints: autofillHints ?? const [],
       decoration: InputDecoration(
         hintText: hint,
         hintStyle: GoogleFonts.manrope(
           fontSize: 14,
           fontWeight: FontWeight.w400,
-          color: Colors.black.withOpacity(.4),
+          color: Colors.black.withValues(alpha: .4),
         ),
-        prefixIcon: Icon(prefixIcon, size: 20),
-        prefixIconColor: WidgetStateColor.resolveWith(
-          (states) => states.contains(WidgetState.disabled)
-              ? Colors.black26
-              : Colors.black54,
+        prefixIcon: SizedBox(
+          width: 48,
+          height: 48,
+          child: Center(
+            child: prefixIcon is IconData
+                ? LoginFieldIcon(prefixIcon, enabled: enabled)
+                : prefixIcon as Widget,
+          ),
         ),
+        // A fixed 48x48 box like the prefix's: `InputDecoration` would size a
+        // bare icon from its own constraints.
         suffixIcon: hasError
-            ? Icon(Icons.error_outline, color: Colors.red, size: 20)
+            ? SizedBox(
+                width: 48,
+                height: 48,
+                child: Center(
+                  child: HugeIcon(
+                    icon: HugeIcons.strokeRoundedAlertCircle,
+                    color: Colors.red,
+                    size: 20,
+                  ),
+                ),
+              )
             : suffixIcon,
+        suffixIconConstraints: const BoxConstraints(
+          minWidth: 48,
+          minHeight: 48,
+        ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide.none,
@@ -278,6 +383,10 @@ class LoginTextField extends StatelessWidget {
   }
 }
 
+/// Dropdown styled like [LoginTextField] that opens its options in a popup
+/// menu.
+///
+/// A [value] that is not in [items] is shown as not selected.
 class LoginDropdownField extends StatefulWidget {
   final String hint;
   final String? value;
@@ -302,135 +411,84 @@ class LoginDropdownField extends StatefulWidget {
   State<LoginDropdownField> createState() => _LoginDropdownFieldState();
 }
 
+/// Places the options menu and reports the picked value.
 class _LoginDropdownFieldState extends State<LoginDropdownField> {
-  final LayerLink _layerLink = LayerLink();
-  OverlayEntry? _overlayEntry;
-
   @override
   void dispose() {
-    _removeOverlay();
     super.dispose();
   }
 
+  /// Closes the keyboard and waits for it, so the menu is placed on the settled
+  /// layout.
   Future<void> _handleMenuOpen(BuildContext context) async {
     FocusScope.of(context).unfocus();
-
     await Future.delayed(const Duration(milliseconds: 250));
-
-    if (!mounted) return;
-    _showDropdownOverlay();
+    if (!context.mounted) return;
+    _openDropdownMenu(context);
   }
 
-  void _showDropdownOverlay() {
+  /// Shows the options below the field, or above it when they fit better there.
+  Future<void> _openDropdownMenu(BuildContext context) async {
     final uniqueItems = widget.items.toSet().toList();
-    if (uniqueItems.isEmpty) return;
-    if (_overlayEntry != null) return;
 
-    final renderBox = context.findRenderObject() as RenderBox?;
-    final fieldWidth =
-        renderBox?.size.width ?? (MediaQuery.of(context).size.width - 48);
+    final RenderBox? button = context.findRenderObject() as RenderBox?;
+    if (button == null) return;
 
-    final fieldOffset = renderBox?.localToGlobal(Offset.zero) ?? Offset.zero;
-    final screenHeight = MediaQuery.of(context).size.height;
-    final fieldHeight = renderBox?.size.height ?? 0;
-    final availableBelow = screenHeight - (fieldOffset.dy + fieldHeight) - 16;
+    final RenderBox overlay =
+        Navigator.of(context).overlay!.context.findRenderObject() as RenderBox;
+    final Offset offset = button.localToGlobal(Offset.zero, ancestor: overlay);
+    final Size size = button.size;
 
-    const double itemHeight = 44.0;
-    const double listVerticalPadding = 16.0;
-    final double heightForFiveItems = itemHeight * 5 + listVerticalPadding;
-    final double maxDropdownHeight = math.max(
-      120.0,
-      math.min(availableBelow, heightForFiveItems),
+    final double spaceBelow = overlay.size.height - (offset.dy + size.height);
+    final double spaceAbove = offset.dy;
+
+    const double maxMenuHeight = 240.0;
+    final double menuHeight = (uniqueItems.length * 48.0).clamp(
+      0.0,
+      maxMenuHeight,
     );
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    _overlayEntry = OverlayEntry(
-      builder: (overlayContext) => Stack(
-        children: [
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTap: _hideDropdown,
-            ),
-          ),
-          Positioned(
-            width: fieldWidth,
-            child: CompositedTransformFollower(
-              link: _layerLink,
-              showWhenUnlinked: false,
-              offset: const Offset(0, 58),
-              child: Material(
-                elevation: 12.0,
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                shadowColor: Colors.black.withOpacity(0.2),
-                child: Container(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: isDark
-                          ? Colors.white.withOpacity(0.1)
-                          : Colors.black.withOpacity(0.1),
-                      width: 1,
-                    ),
-                  ),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxHeight: maxDropdownHeight),
-                    child: ListView.builder(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      shrinkWrap: true,
-                      itemExtent: itemHeight,
-                      itemCount: uniqueItems.length,
-                      itemBuilder: (context, index) {
-                        final item = uniqueItems[index];
-                        return InkWell(
-                          onTap: () {
-                            widget.onChanged?.call(item);
-                            _hideDropdown();
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 12,
-                            ),
-                            child: Text(
-                              item,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.manrope(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w400,
-                                color: Colors.black,
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ),
+    final bool openUpwards = spaceBelow < menuHeight && spaceAbove > spaceBelow;
+
+    final selected = await showMenu<String>(
+      context: context,
+      color: Colors.white,
+      position: RelativeRect.fromRect(
+        openUpwards
+            ? Rect.fromLTWH(offset.dx, offset.dy - menuHeight, size.width, 0)
+            : Rect.fromLTWH(
+                offset.dx,
+                offset.dy + size.height - 1,
+                size.width,
+                0,
               ),
+        Offset.zero & overlay.size,
+      ),
+      constraints: BoxConstraints(
+        minWidth: size.width,
+        maxWidth: size.width,
+        maxHeight: maxMenuHeight,
+      ),
+      items: uniqueItems.map((item) {
+        return PopupMenuItem<String>(
+          value: item,
+          height: 48,
+          child: Text(
+            item,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.manrope(
+              fontSize: 14,
+              fontWeight: FontWeight.w400,
+              color: Colors.black,
             ),
           ),
-        ],
-      ),
+        );
+      }).toList(),
     );
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _overlayEntry == null) return;
-      final overlayState = Overlay.maybeOf(context);
-      if (overlayState != null && overlayState.mounted) {
-        overlayState.insert(_overlayEntry!);
-      }
-    });
-  }
-
-  void _hideDropdown() {
-    _removeOverlay();
-  }
-
-  void _removeOverlay() {
-    _overlayEntry?.remove();
-    _overlayEntry = null;
+    if (selected != null && mounted) {
+      widget.onChanged?.call(selected);
+    }
   }
 
   @override
@@ -439,97 +497,96 @@ class _LoginDropdownFieldState extends State<LoginDropdownField> {
     final safeValue = uniqueItems.contains(widget.value) ? widget.value : null;
     final bool isEnabled = widget.onChanged != null;
 
-    return CompositedTransformTarget(
-      link: _layerLink,
-      child: FormField<String>(
-        initialValue: safeValue,
-        validator: widget.validator,
-        autovalidateMode: widget.autovalidateMode,
-        builder: (field) {
-          final externalValue = uniqueItems.contains(widget.value)
-              ? widget.value
-              : null;
-          if (field.value != externalValue) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              field.didChange(externalValue);
-            });
-          }
+    return FormField<String>(
+      key: ValueKey(safeValue),
+      initialValue: safeValue,
+      validator: widget.validator,
+      autovalidateMode: widget.autovalidateMode,
+      builder: (field) {
+        final effectiveValue = safeValue;
+        final showErrorIcon =
+            widget.hasError &&
+            (effectiveValue == null || effectiveValue.isEmpty);
 
-          final effectiveValue = externalValue;
-          final showErrorIcon =
-              widget.hasError &&
-              (effectiveValue == null || effectiveValue.isEmpty);
+        return Builder(
+          builder: (rowCtx) {
+            return InkWell(
+              onTap: isEnabled ? () => _handleMenuOpen(rowCtx) : null,
+              borderRadius: BorderRadius.circular(12),
+              child: InputDecorator(
+                isEmpty: (effectiveValue == null || effectiveValue.isEmpty),
+                decoration: InputDecoration(
+                  enabled: isEnabled,
 
-          return Builder(
-            builder: (rowCtx) {
-              return InkWell(
-                onTap: () => _handleMenuOpen(rowCtx),
-                borderRadius: BorderRadius.circular(12),
-                child: InputDecorator(
-                  isEmpty: (effectiveValue == null || effectiveValue.isEmpty),
-                  decoration: InputDecoration(
-                    enabled: isEnabled,
-                    prefixIcon: Icon(Icons.storage, size: 20),
-                    prefixIconColor: WidgetStateColor.resolveWith(
-                      (states) => states.contains(WidgetState.disabled)
-                          ? Colors.black26
-                          : Colors.black54,
+                  prefixIcon: SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: Center(
+                      child: LoginFieldIcon(Icons.storage, enabled: isEnabled),
                     ),
-                    suffixIcon: showErrorIcon
-                        ? Icon(Icons.error, color: Colors.red[900], size: 20)
-                        : InkWell(
-                            borderRadius: BorderRadius.circular(20),
-                            onTap: () {
-                              if (_overlayEntry == null) {
-                                _handleMenuOpen(rowCtx);
-                              } else {
-                                _hideDropdown();
-                              }
-                            },
-                            child: Icon(
-                              _overlayEntry == null
-                                  ? Icons.keyboard_arrow_down
-                                  : Icons.keyboard_arrow_up,
+                  ),
+                  suffixIcon: showErrorIcon
+                      ? SizedBox(
+                          width: 48,
+                          height: 48,
+                          child: Center(
+                            child: HugeIcon(
+                              icon: HugeIcons.strokeRoundedAlertCircle,
+                              color: Colors.red,
                               size: 20,
-                              color: isEnabled
-                                  ? Colors.black54
-                                  : Colors.black26,
                             ),
                           ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
-                    ),
-                    filled: true,
-                    fillColor: Colors.white,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                      vertical: 16,
-                    ),
-                    errorText: field.errorText,
-                    errorStyle: const TextStyle(color: Colors.white),
+                        )
+                      : SizedBox(
+                          width: 48,
+                          height: 48,
+                          child: Center(
+                            child: Transform.scale(
+                              scale: 20 / 24.0,
+                              child: HugeIcon(
+                                icon: HugeIcons.strokeRoundedArrowDown01,
+                                color: isEnabled
+                                    ? Colors.black54
+                                    : Colors.black26,
+                              ),
+                            ),
+                          ),
+                        ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
                   ),
-                  child: Text(
-                    effectiveValue ?? widget.hint,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.manrope(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w400,
-                      color: (effectiveValue == null || effectiveValue.isEmpty)
-                          ? Colors.black.withOpacity(.4)
-                          : Colors.black,
-                    ),
+                  filled: true,
+                  fillColor: Colors.white,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 16,
+                  ),
+                  errorText: field.errorText,
+                  errorStyle: const TextStyle(color: Colors.white),
+                ),
+                child: Text(
+                  effectiveValue ?? widget.hint,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.manrope(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w400,
+                    color: (effectiveValue == null || effectiveValue.isEmpty)
+                        ? Colors.black.withValues(alpha: .4)
+                        : Colors.black,
                   ),
                 ),
-              );
-            },
-          );
-        },
-      ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 }
 
+/// Error line of a sign-in form. Its height is fixed, so the form does not move
+/// when an error appears.
 class LoginErrorDisplay extends StatelessWidget {
   final String? error;
 
@@ -549,7 +606,11 @@ class LoginErrorDisplay extends StatelessWidget {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Icon(Icons.error, color: Colors.white, size: 18),
+                    HugeIcon(
+                      icon: HugeIcons.strokeRoundedAlertCircle,
+                      color: Colors.white,
+                      size: 18,
+                    ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
@@ -571,10 +632,11 @@ class LoginErrorDisplay extends StatelessWidget {
   }
 }
 
+/// Server address field with an `http://` / `https://` selector in front.
 class LoginUrlTextField extends StatefulWidget {
   final TextEditingController controller;
   final String hint;
-  final IconData prefixIcon;
+  final dynamic prefixIcon;
   final bool enabled;
   final String? Function(String?)? validator;
   final bool hasError;
@@ -584,8 +646,11 @@ class LoginUrlTextField extends StatefulWidget {
   final bool autofocus;
   final String selectedProtocol;
   final ValueChanged<String>? onProtocolChanged;
+  final List<String> urlHistory;
   final bool isLoading;
 
+  /// Called when a typed `http://` / `https://` is moved into the protocol
+  /// selector.
   final VoidCallback? onProtocolAutoDetected;
 
   const LoginUrlTextField({
@@ -602,6 +667,7 @@ class LoginUrlTextField extends StatefulWidget {
     this.autofocus = false,
     this.selectedProtocol = 'https://',
     this.onProtocolChanged,
+    this.urlHistory = const [],
     this.isLoading = false,
     this.onProtocolAutoDetected,
   });
@@ -610,13 +676,13 @@ class LoginUrlTextField extends StatefulWidget {
   State<LoginUrlTextField> createState() => _LoginUrlTextFieldState();
 }
 
+/// Keeps the protocol out of the address field and opens its selector.
 class _LoginUrlTextFieldState extends State<LoginUrlTextField> {
   bool _isAdjustingText = false;
 
   @override
   void initState() {
     super.initState();
-
     widget.controller.addListener(_handleTypedProtocolInField);
   }
 
@@ -626,6 +692,8 @@ class _LoginUrlTextFieldState extends State<LoginUrlTextField> {
     super.dispose();
   }
 
+  /// Moves a typed or pasted `http://` / `https://` out of the field and into
+  /// the protocol selector, so the field only ever holds the address.
   void _handleTypedProtocolInField() {
     if (_isAdjustingText) return;
     final raw = widget.controller.text;
@@ -665,12 +733,12 @@ class _LoginUrlTextFieldState extends State<LoginUrlTextField> {
     }
   }
 
+  /// Closes the keyboard and waits for it, so the menu is placed on the settled
+  /// layout.
   Future<void> _handleProtocolMenuOpen(BuildContext context) async {
     FocusScope.of(context).unfocus();
-
     await Future.delayed(const Duration(milliseconds: 250));
-
-    if (!mounted) return;
+    if (!context.mounted) return;
     _openProtocolMenu(context);
   }
 
@@ -735,25 +803,24 @@ class _LoginUrlTextFieldState extends State<LoginUrlTextField> {
         hintStyle: GoogleFonts.manrope(
           fontSize: 14,
           fontWeight: FontWeight.w400,
-          color: Colors.black.withOpacity(.4),
+          color: Colors.black.withValues(alpha: .4),
         ),
         prefixIcon: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
               padding: const EdgeInsets.only(left: 12, right: 8),
-              child: Icon(
-                widget.prefixIcon,
-                size: 20,
-                color: widget.enabled ? Colors.black54 : Colors.black26,
-              ),
+              // An [IconData] prefix is ignored: only a widget replaces the
+              // server icon.
+              child: widget.prefixIcon is Widget
+                  ? widget.prefixIcon
+                  : LoginFieldIcon(Icons.dns, enabled: widget.enabled),
             ),
-
             Container(
               decoration: BoxDecoration(
                 border: Border(
                   right: BorderSide(
-                    color: Colors.black.withOpacity(0.2),
+                    color: Colors.black.withValues(alpha: 0.2),
                     width: 1,
                   ),
                 ),
@@ -801,20 +868,22 @@ class _LoginUrlTextFieldState extends State<LoginUrlTextField> {
         ),
         prefixIconConstraints: const BoxConstraints(minWidth: 0, minHeight: 0),
         suffixIcon: widget.hasError
-            ? Icon(Icons.error_outline, color: Colors.red, size: 20)
-            : widget.isLoading
-            ? Padding(
-                padding: const EdgeInsets.all(12.0),
-                child: SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    valueColor: AlwaysStoppedAnimation<Color>(Colors.black54),
-                  ),
-                ),
-              )
-            : null,
+            ? const Icon(Icons.error_outline, color: Colors.red, size: 20)
+            : (widget.isLoading
+                  ? Padding(
+                      padding: const EdgeInsets.all(12.0),
+                      child: SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            Colors.black54,
+                          ),
+                        ),
+                      ),
+                    )
+                  : null),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide.none,
@@ -832,11 +901,15 @@ class _LoginUrlTextFieldState extends State<LoginUrlTextField> {
   }
 }
 
+/// Black action button of the sign-in forms.
+///
+/// Disabled while [isLoading], when it shows [loadingWidget] if there is one.
 class LoginButton extends StatelessWidget {
   final String text;
   final VoidCallback? onPressed;
   final bool isLoading;
   final Widget? loadingWidget;
+  final bool isEnabled;
 
   const LoginButton({
     super.key,
@@ -844,22 +917,26 @@ class LoginButton extends StatelessWidget {
     this.onPressed,
     this.isLoading = false,
     this.loadingWidget,
+    this.isEnabled = true,
   });
 
   @override
   Widget build(BuildContext context) {
+    final bool isInteractive = isEnabled && !isLoading && onPressed != null;
+
     return SizedBox(
-      height: 48,
+      height: 52,
       child: ElevatedButton(
-        onPressed: isLoading ? null : onPressed,
+        onPressed: isInteractive ? onPressed : null,
         style: ElevatedButton.styleFrom(
           backgroundColor: Colors.black,
           foregroundColor: Colors.white,
-          disabledBackgroundColor: Colors.black.withOpacity(.2),
+          disabledBackgroundColor: Colors.black.withValues(alpha: .2),
           disabledForegroundColor: Colors.white,
           overlayColor: Colors.transparent,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
+          shadowColor: Colors.transparent,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
@@ -869,8 +946,9 @@ class LoginButton extends StatelessWidget {
             : Text(
                 text,
                 style: GoogleFonts.manrope(
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
                 ),
               ),
       ),

@@ -1,20 +1,17 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 
+/// Pill-shaped on/off switch in the brand colour.
+///
+/// A null [onChanged] disables taps but keeps the look.
 class MoboToggle extends StatelessWidget {
   final bool value;
   final ValueChanged<bool>? onChanged;
 
-  const MoboToggle({
-    super.key,
-    required this.value,
-    this.onChanged,
-  });
+  const MoboToggle({super.key, required this.value, this.onChanged});
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
     return Semantics(
       button: true,
       toggled: value,
@@ -29,15 +26,8 @@ class MoboToggle extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
             color: value
                 ? AppTheme.primaryColor
-                : (isDark ? Colors.transparent : AppTheme.primaryColor.withOpacity(0.06)),
-            border: Border.all(
-              color: value
-                  ? AppTheme.primaryColor
-                  : (isDark
-                      ? Colors.grey[400]!
-                      : AppTheme.primaryColor.withOpacity(1)),
-              width: 2,
-            ),
+                : AppTheme.primaryColor.withValues(alpha: 0.06),
+            border: Border.all(color: AppTheme.primaryColor, width: 2),
           ),
           child: AnimatedAlign(
             duration: const Duration(milliseconds: 250),
@@ -54,7 +44,7 @@ class MoboToggle extends StatelessWidget {
                 color: value ? Colors.white : AppTheme.primaryColor,
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.15),
+                    color: Colors.black.withValues(alpha: 0.15),
                     blurRadius: 4,
                     offset: const Offset(0, 2),
                   ),

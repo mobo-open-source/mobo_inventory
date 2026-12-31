@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobo_inv_app/core/odoo/odoo_search_filters.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:mobo_inv_app/features/inventory/models/inventory_product.dart';
 import 'package:mobo_inv_app/features/inventory/pages/inventory_products_list_screen.dart';
@@ -22,9 +23,6 @@ void main() {
       () => inventoryProductProvider.fetchProducts(),
     ).thenAnswer((_) async {});
     when(
-      () => inventoryProductProvider.fetchCategories(),
-    ).thenAnswer((_) async {});
-    when(
       () => inventoryProductProvider.fetchGroupByOptions(),
     ).thenAnswer((_) async {});
     when(() => inventoryProductProvider.totalProducts).thenReturn(0);
@@ -35,15 +33,12 @@ void main() {
     ).thenReturn('0 items');
 
     // Filters
-    when(() => inventoryProductProvider.selectedCategories).thenReturn([]);
-    when(() => inventoryProductProvider.inStockOnly).thenReturn(null);
-    when(() => inventoryProductProvider.productType).thenReturn(null);
     when(() => inventoryProductProvider.isStorable).thenReturn(true);
-    when(() => inventoryProductProvider.availableInPos).thenReturn(null);
-    when(() => inventoryProductProvider.saleOk).thenReturn(null);
-    when(() => inventoryProductProvider.purchaseOk).thenReturn(null);
     when(() => inventoryProductProvider.hasActivityException).thenReturn(null);
-    when(() => inventoryProductProvider.isActive).thenReturn(true);
+    when(() => inventoryProductProvider.activeFilters).thenReturn(const {});
+    when(
+      () => inventoryProductProvider.searchFilters,
+    ).thenReturn(OdooSearchFilters.empty);
     when(() => inventoryProductProvider.hasNegativeStock).thenReturn(null);
 
     // Grouping
@@ -129,5 +124,70 @@ void main() {
     await tester.pump();
 
     expect(find.text('No products found'), findsOneWidget);
+  });
+
+  testWidgets('the filter sheet offers Odoo\'s own filters, not categories', (
+    WidgetTester tester,
+  ) async {
+    final filters = OdooSearchFilters.parse("""
+<search>
+  <field name="categ_id"/>
+  <separator/>
+  <filter string="Goods" name="goods" domain="[('type', '=', 'consu')]"/>
+  <filter string="Services" name="services" domain="[('type','=','service')]"/>
+  <separator/>
+  <filter string="Sales" name="filter_to_sell" domain="[('sale_ok','=',True)]"/>
+  <separator/>
+  <filter string="Archived" name="inactive" domain="[('active','=',False)]"/>
+</search>""", actionContext: '{"search_default_goods": 1}');
+    when(() => inventoryProductProvider.searchFilters).thenReturn(filters);
+    when(() => inventoryProductProvider.activeFilters).thenReturn({'goods'});
+    when(
+      () => inventoryProductProvider.loadSearchFilters(),
+    ).thenAnswer((_) async {});
+    when(() => inventoryProductProvider.setGroupBy(any())).thenReturn(null);
+    when(
+      () =>
+          inventoryProductProvider.applyFilters(filters: any(named: 'filters')),
+    ).thenAnswer((_) async {});
+
+    // The empty list's animation never settles: pump past the sheet's.
+    Future<void> settle() async {
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    await tester.pumpWidget(
+      wrapWithProviders(
+        child: const InventoryProductsListScreen(),
+        inventoryProductProvider: inventoryProductProvider,
+      ),
+    );
+    await tester.pump();
+
+    // The default filter counts as one active filter, as Odoo's facet does.
+    expect(find.text('1'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Filter & Group By'));
+    await settle();
+
+    for (final label in ['Goods', 'Services', 'Sales', 'Archived']) {
+      expect(find.text(label), findsWidgets, reason: label);
+    }
+    expect(find.text('Category'), findsNothing);
+    expect(find.text('Stock Status'), findsNothing);
+
+    await tester.tap(find.text('Services'));
+    await settle();
+    // Two choices of one section read as Odoo's facet does.
+    expect(find.text('Goods or Services'), findsOneWidget);
+
+    await tester.tap(find.text('Apply'));
+    await settle();
+
+    verify(
+      () =>
+          inventoryProductProvider.applyFilters(filters: {'goods', 'services'}),
+    ).called(1);
   });
 }
